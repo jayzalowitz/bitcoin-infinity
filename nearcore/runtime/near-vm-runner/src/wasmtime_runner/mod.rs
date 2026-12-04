@@ -68,6 +68,9 @@ const DEFAULT_MAX_ELEMENTS_PER_TABLE: usize = 10_000;
 /// Guest page size, in bytes
 const GUEST_PAGE_SIZE: usize = 1 << 16;
 
+/// Guest stack metering is performed by the contract instrumentation.
+const WASM_STACK_LIMIT: usize = 1 << 30;
+
 /// The maximum size, in bytes, of a core instance's `VMContext` runtime
 /// metadata slot that the pooling allocator reserves per instance.
 const MAX_CORE_INSTANCE_SIZE: usize = 1 << 20;
@@ -469,8 +472,10 @@ impl WasmtimeVM {
                 .generate_address_map(false)
                 // Enable copy-on-write heap images.
                 .memory_init_cow(true)
-                // Wasm stack metering is implemented by instrumentation, we don't want wasmtime to trap before that
-                .max_wasm_stack(1024 * 1024 * 1024)
+                // Wasmtime 48 validates both limits even for synchronous calls.
+                // Preserve the guest limit and leave 2 MiB of host stack headroom.
+                .max_wasm_stack(WASM_STACK_LIMIT)
+                .async_stack_size(WASM_STACK_LIMIT + (2 << 20))
                 // Keep the production Winch backend on x86_64 and use
                 // Cranelift on other architectures.
                 .strategy(if cfg!(target_arch = "x86_64") {
