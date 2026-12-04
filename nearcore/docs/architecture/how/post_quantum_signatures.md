@@ -1,10 +1,17 @@
-# Post-Quantum Signatures (ML-DSA-65)
+# Post-quantum signatures in nearcore and Bitcoin Infinity
 
-This document captures the load-bearing design decisions and known caveats of
-the post-quantum transaction-signature integration introduced under the
-`PostQuantumSignatures` protocol feature. It does not document every code
-change; for that, read the protocol-feature commit and the cross-references
-below.
+Bitcoin Infinity inherits nearcore’s pure ML-DSA-65 access keys at protocol v85.
+At v90 it adds opt-in secp256k1 plus ML-DSA-65 signing for eligible Bitcoin accounts
+and Ed25519 plus ML-DSA-65 validator keys. Consensus signatures made with a hybrid
+validator key require both components. Block randomness still uses the Ed25519-derived
+VRF. [Wallet enrollment](../../../../docs/wallet-operations-guide.md#post-quantum-bitcoin-address-accounts) · [Validator rotation](../../../../docs/validator-operations-runbook.md#protocol-90-post-quantum-rotation)
+
+| Scheme | Full key and signature Borsh tag | Trie key handle tag |
+| --- | --- | --- |
+| Pure ML-DSA-65 | `2` | `3` |
+| Ed25519 plus ML-DSA-65 | `4` | `5` |
+
+The following design notes describe the upstream `PostQuantumSignatures` feature.
 
 ## Summary
 
@@ -29,12 +36,9 @@ implicit-account derivation remain unchanged and are out of scope.
 - **ML-DSA-65** is the medium of the three FIPS 204 variants (44 / 65 / 87).
   NIST Security Category 3 (~192-bit classical, ~96-bit Grover-equivalent).
   Sizes: pubkey 1952 B, signature 3309 B, raw private key 4032 B.
-- Implementation: `aws-lc-rs::unstable::signature::ML_DSA_65`, backed by
-  `aws-lc-sys` (AWS-LC). Library was Trail-of-Bits–recommended; per-meeting
-  briefing, 2026-05-06.
-- The `unstable` cargo feature is required to expose the PQDSA APIs; the gate
-  reflects that AWS-LC may evolve these APIs. Pinning a version range is
-  acceptable for the initial integration; rebench on every version bump.
+- The node uses `aws_lc_rs::signature::ML_DSA_65` for pure ML-DSA-65. The
+  wallet and node share the `bitinfinity-pq` crate for the fork’s hybrid signing
+  domains and ML-DSA-65 proofs. [Node implementation](../../../core/crypto/src/signature.rs) · [Shared hybrid signing implementation](../../../../bitinfinity-pq/src/lib.rs)
 
 ### 2. Protocol gating
 
@@ -43,9 +47,9 @@ A single `ProtocolFeature::PostQuantumSignatures` gate controls:
 - Whether ML-DSA-65 is permitted as a transaction signer
   (`core/primitives/src/transaction.rs::check_valid_for_config`).
 - Whether `AddKey` may register an ML-DSA-65 access key
-  (`runtime/runtime/src/verifier.rs::validate_add_key_action`).
+  (`runtime/runtime/src/action_validation.rs::validate_add_key_action`).
 - Whether a `DelegateAction` may carry an ML-DSA-65 inner signer
-  (`runtime/runtime/src/verifier.rs::validate_delegate_action`).
+  (`runtime/runtime/src/action_validation.rs::validate_delegate_action`).
 
 Borsh deserialization of `PublicKey::MLDSA65` and `Signature::MLDSA65` is
 **not** gated - once a value enters state it must always parse - but the

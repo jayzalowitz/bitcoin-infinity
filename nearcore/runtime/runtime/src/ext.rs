@@ -659,6 +659,10 @@ impl<'a> External for RuntimeExt<'a> {
     fn post_quantum_keys_enabled(&self) -> bool {
         ProtocolFeature::PostQuantumSignatures.enabled(self.protocol_version())
     }
+
+    fn bitcoin_post_quantum_keys_enabled(&self) -> bool {
+        ProtocolFeature::BitcoinPostQuantum.enabled(self.protocol_version())
+    }
 }
 
 pub(crate) struct RuntimeContractExt {

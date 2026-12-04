@@ -627,11 +627,12 @@ fn get_public_key(
     registers: &Registers,
     ptr: u64,
     len: u64,
-    post_quantum_keys_enabled: bool,
+    ext: &dyn External,
 ) -> Result<PublicKeyBuffer> {
     Ok(PublicKeyBuffer::new(
         get_memory_or_register(gas_counter, memory, registers, ptr, len)?,
-        post_quantum_keys_enabled,
+        ext.post_quantum_keys_enabled(),
+        ext.bitcoin_post_quantum_keys_enabled(),
     ))
 }
 
@@ -3705,7 +3706,7 @@ pub fn promise_batch_action_transfer_to_gas_key(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let public_key_res = public_key_buf.decode();
     let pk_len = public_key_res.as_ref().map_or(0, |pk| pk.len());
@@ -3774,7 +3775,7 @@ pub fn promise_batch_action_add_gas_key_with_full_access(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let public_key_res = public_key_buf.decode();
     let pk_len = public_key_res.as_ref().map_or(0, |pk| pk.len());
@@ -3847,7 +3848,7 @@ pub fn promise_batch_action_add_gas_key_with_function_call(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let public_key_res = public_key_buf.decode();
     let pk_len = public_key_res.as_ref().map_or(0, |pk| pk.len());
@@ -3949,7 +3950,7 @@ pub fn promise_batch_action_stake(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let (receipt_idx, sir) = promise_idx_to_receipt_idx_with_sir(ctx, promise_idx)?;
 
@@ -3996,7 +3997,7 @@ pub fn promise_batch_action_add_key_with_full_access(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let (receipt_idx, sir) = promise_idx_to_receipt_idx_with_sir(ctx, promise_idx)?;
     pay_action_base(
@@ -4054,7 +4055,7 @@ pub fn promise_batch_action_add_key_with_function_call(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let allowance = Balance::from_yoctonear(get_u128(
         &mut ctx.result_state.gas_counter,
@@ -4144,7 +4145,7 @@ pub fn promise_batch_action_delete_key(
         &ctx.registers,
         public_key_ptr,
         public_key_len,
-        ctx.ext.post_quantum_keys_enabled(),
+        ctx.ext,
     )?;
     let (receipt_idx, sir) = promise_idx_to_receipt_idx_with_sir(ctx, promise_idx)?;
     pay_action_base(

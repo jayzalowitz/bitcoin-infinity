@@ -68,6 +68,8 @@ The v89 design applies to v2 lock records created at genesis. Legacy v1 locks la
 | `patoshiunlock` | `[address, fee_payer, nonce, signature_base64]` | Submit an owner-authorized unlock request. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. |
 | `patoshistake` | `[address, fee_payer, nonce, stake_yocto_decimal_string, validator_ed25519_key, signature_base64]` | Submit an owner-authorized stake request. Pass the amount as a decimal string in yoctoBIT and the validator key as `ed25519:<base58>`. |
 
+Patoshi stake proofs authorize an Ed25519 validator key. Once a lock expires, a qualifying Bitcoin account can enroll for v90 hybrid signing. The runtime rejects sponsored Patoshi stake and unlock operations on an account already enrolled for hybrid signing.
+
 Use the domain and nonce from `getpatoshistatus` to sign offline with the original address's private key in a local Wallet Import Format (WIF) file. For an unlock request, run:
 
 ```bash

@@ -35,17 +35,12 @@ pub const PATOSHI_RECORD_DATA_KEY: &[u8] = b"bitinfinity:patoshi:v1";
 /// Contract data key storing the Borsh-encoded Patoshi account index (`Vec<String>`).
 pub const PATOSHI_INDEX_DATA_KEY: &[u8] = b"bitinfinity:patoshi:index:v1";
 
-/// Epoch delay before a successful unlock request becomes active.
-pub const PATOSHI_UNLOCK_DELAY_EPOCHS: EpochHeight = 14;
-
-/// Runtime state stored for Patoshi-locked accounts.
+/// Historical encoding. From v89, a locked record remains permanently fail-closed.
 #[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 pub struct PatoshiRecord {
-    /// Immutable floor in yoctoBIT.
     pub genesis_balance: Balance,
-    /// `true` while the account is locked.
     pub is_locked: bool,
-    /// Optional epoch height after which lock is lifted.
+    /// Decoded for compatibility only. The owner-less deadline carries no authority.
     pub unlock_epoch: Option<EpochHeight>,
 }
 
@@ -123,14 +118,14 @@ impl PatoshiLock {
     }
 }
 
-/// Locked v1 state stays locked at v85. Earlier contract writes cannot give it a v2 owner
+/// Locked v1 state stays locked from v89. Earlier contract writes cannot give it a v2 owner
 /// or preserve an unauthenticated epoch deadline. Fresh genesis uses only the v2 record.
 pub(crate) fn get_patoshi_owner_lock(
     trie: &dyn TrieAccess,
     account_id: &AccountId,
     block_timestamp: u64,
 ) -> Result<Option<PatoshiLock>, StorageError> {
-    // These were ordinary contract keys before v85. Unrelated bytes are not lock records.
+    // These were ordinary contract keys before v89. Unrelated bytes are not lock records.
     if let Some(record) = trie
         .get(&patoshi_record_trie_key(account_id), AccessOptions::DEFAULT)?
         .and_then(|bytes| PatoshiRecord::try_from_slice(&bytes).ok())
@@ -202,6 +197,16 @@ pub(crate) fn apply_patoshi_owner_operation(
     result.gas_used = result.gas_used.checked_add_result(PATOSHI_AUTH_GAS)?;
     result.compute_usage =
         crate::config::safe_add_compute(result.compute_usage, PATOSHI_AUTH_GAS.as_gas())?;
+
+    // The Patoshi receipt wire carries Bitcoin ECDSA proof only. A custom state
+    // with both a lock and a PQ enrollment must fail closed on this path.
+    if account.bitcoin_pq_key().is_some() {
+        result.result = Err(patoshi_action_error(
+            "Patoshi owner proof does not authorize a post-quantum account",
+        )
+        .into());
+        return Ok(());
+    }
 
     // 8-byte nonce, one-byte tag, 65-byte signature, and 48 extra bytes for stake.
     if !matches!(call.args.len(), 74 | 122) {
@@ -314,21 +319,6 @@ fn patoshi_index_trie_key() -> TrieKey {
     }
 }
 
-pub fn get_patoshi_record(
-    trie: &dyn TrieAccess,
-    account_id: &AccountId,
-) -> Result<Option<PatoshiRecord>, StorageError> {
-    get(trie, &patoshi_record_trie_key(account_id))
-}
-
-pub fn set_patoshi_record(
-    state_update: &mut TrieUpdate,
-    account_id: &AccountId,
-    record: &PatoshiRecord,
-) {
-    set(state_update, patoshi_record_trie_key(account_id), record);
-}
-
 /// Reads the Patoshi account index from foundation contract-data.
 ///
 /// Returns an empty vec if the index is absent (legacy genesis compatibility).
@@ -348,16 +338,6 @@ pub fn get_patoshi_index(trie: &dyn TrieAccess) -> Result<Vec<AccountId>, Storag
             })
         })
         .collect()
-}
-
-pub fn is_patoshi_locked(record: &PatoshiRecord, epoch_height: EpochHeight) -> bool {
-    if !record.is_locked {
-        return false;
-    }
-    match record.unlock_epoch {
-        Some(unlock_epoch) => epoch_height < unlock_epoch,
-        None => true,
-    }
 }
 
 /// Derive a first-use access key without updating state for a transaction that may still fail.
@@ -419,26 +399,6 @@ pub fn compute_patoshi_sweep(
     (sweep_amount, unswept_excess)
 }
 
-fn action_name(action: &Action) -> &'static str {
-    match action {
-        Action::CreateAccount(_) => "CreateAccount",
-        Action::DeployContract(_) => "DeployContract",
-        Action::FunctionCall(_) => "FunctionCall",
-        Action::Transfer(_) => "Transfer",
-        Action::Stake(_) => "Stake",
-        Action::AddKey(_) => "AddKey",
-        Action::DeleteKey(_) => "DeleteKey",
-        Action::DeleteAccount(_) => "DeleteAccount",
-        Action::Delegate(_) | Action::DelegateV2(_) => "Delegate",
-        Action::DeployGlobalContract(_) => "DeployGlobalContract",
-        Action::UseGlobalContract(_) => "UseGlobalContract",
-        Action::TransferToGasKey(_) => "TransferToGasKey",
-        Action::WithdrawFromGasKey(_) => "WithdrawFromGasKey",
-        Action::DeterministicStateInit(_) => "DeterministicStateInit",
-        Action::UniversalStateInit(_) => "UniversalStateInit",
-    }
-}
-
 pub(crate) fn patoshi_validation_error(
     reason: impl Into<String>,
     protocol_version: ProtocolVersion,
@@ -447,89 +407,6 @@ pub(crate) fn patoshi_validation_error(
         protocol_feature: reason.into(),
         version: protocol_version,
     })
-}
-
-/// Validate transaction-level Patoshi restrictions for a locked account.
-pub fn validate_locked_patoshi_transaction(
-    signer_id: &AccountId,
-    receiver_id: &AccountId,
-    actions: &[Action],
-    post_tx_total_balance: Balance,
-    epoch_height: EpochHeight,
-    protocol_version: ProtocolVersion,
-    record: &PatoshiRecord,
-) -> Result<(), InvalidTxError> {
-    if !is_patoshi_locked(record, epoch_height) {
-        return Ok(());
-    }
-
-    let foundation_id = foundation_account_id();
-    for action in actions {
-        match action {
-            // Stake/unstake stays on the sender account and is always allowed.
-            Action::Stake(_) => {
-                if receiver_id != signer_id {
-                    return Err(patoshi_validation_error(
-                        "patoshi_locked_stake_requires_self_receiver",
-                        protocol_version,
-                    ));
-                }
-            }
-            // Transfers are only allowed to the foundation.
-            Action::Transfer(_) => {
-                if receiver_id != &foundation_id {
-                    return Err(patoshi_validation_error(
-                        "patoshi_locked_transfer_requires_foundation_receiver",
-                        protocol_version,
-                    ));
-                }
-            }
-            _ => {
-                return Err(patoshi_validation_error(
-                    format!("patoshi_locked_action_blocked:{}", action_name(action)),
-                    protocol_version,
-                ));
-            }
-        }
-    }
-
-    if post_tx_total_balance < record.genesis_balance {
-        return Err(patoshi_validation_error("patoshi_below_genesis_floor", protocol_version));
-    }
-
-    Ok(())
-}
-
-/// Canonical on-chain unlock trigger for locked Patoshi accounts.
-///
-/// The trigger is a single zero-value `Transfer` action to the foundation account.
-pub fn is_patoshi_unlock_trigger(receiver_id: &AccountId, actions: &[Action]) -> bool {
-    if receiver_id != &foundation_account_id() || actions.len() != 1 {
-        return false;
-    }
-    matches!(actions.first(), Some(Action::Transfer(transfer)) if transfer.deposit.is_zero())
-}
-
-/// If `actions` contain a valid unlock trigger for a currently locked account,
-/// schedule unlock by setting `unlock_epoch = current_epoch + PATOSHI_UNLOCK_DELAY_EPOCHS`.
-///
-/// Returns `Some(unlock_epoch)` when scheduling happened in this call, otherwise `None`.
-pub fn maybe_schedule_patoshi_unlock(
-    record: &mut PatoshiRecord,
-    receiver_id: &AccountId,
-    actions: &[Action],
-    current_epoch: EpochHeight,
-) -> Option<EpochHeight> {
-    if !is_patoshi_locked(record, current_epoch) || record.unlock_epoch.is_some() {
-        return None;
-    }
-    if !is_patoshi_unlock_trigger(receiver_id, actions) {
-        return None;
-    }
-
-    let unlock_epoch = current_epoch.saturating_add(PATOSHI_UNLOCK_DELAY_EPOCHS);
-    record.unlock_epoch = Some(unlock_epoch);
-    Some(unlock_epoch)
 }
 
 /// Enforce the on-chain commitment after stateless verification of the transaction signatures.
@@ -795,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn test_patoshi_v85_legacy_lock_ignores_v2_contract_data() {
+    fn test_patoshi_v89_legacy_lock_ignores_v2_contract_data() {
         use near_primitives::shard_layout::ShardUId;
         use near_store::test_utils::TestTriesBuilder;
 
@@ -817,7 +694,7 @@ mod tests {
 
         let legacy =
             PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: Some(5) };
-        set_patoshi_record(&mut state, &account_id, &legacy);
+        set(&mut state, patoshi_record_trie_key(&account_id), &legacy);
         assert!(matches!(
             get_patoshi_owner_lock(&state, &account_id, 19).unwrap(),
             Some(PatoshiLock::Legacy(floor)) if floor == legacy.genesis_balance
@@ -826,149 +703,6 @@ mod tests {
             get_patoshi_owner_lock(&state, &account_id, u64::MAX).unwrap(),
             Some(PatoshiLock::Legacy(floor)) if floor == legacy.genesis_balance
         ));
-    }
-
-    #[test]
-    fn test_patoshi_lock_state_transition() {
-        let locked =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-        assert!(is_patoshi_locked(&locked, 1));
-
-        let unlocking =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: Some(10) };
-        assert!(is_patoshi_locked(&unlocking, 9));
-        assert!(!is_patoshi_locked(&unlocking, 10));
-
-        let unlocked =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: false, unlock_epoch: None };
-        assert!(!is_patoshi_locked(&unlocked, 1));
-    }
-
-    #[test]
-    fn test_locked_patoshi_transfer_to_foundation_is_allowed() {
-        use near_primitives::transaction::TransferAction;
-
-        let signer: AccountId = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
-        let receiver = foundation_account_id();
-        let actions = vec![Action::Transfer(TransferAction { deposit: yocto(10) })];
-        let record =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-
-        let result = validate_locked_patoshi_transaction(
-            &signer,
-            &receiver,
-            &actions,
-            yocto(100),
-            1,
-            0,
-            &record,
-        );
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_locked_patoshi_transfer_to_non_foundation_is_rejected() {
-        use near_primitives::transaction::TransferAction;
-
-        let signer: AccountId = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
-        let receiver: AccountId = "bob.near".parse().unwrap();
-        let actions = vec![Action::Transfer(TransferAction { deposit: yocto(10) })];
-        let record =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-
-        let result = validate_locked_patoshi_transaction(
-            &signer,
-            &receiver,
-            &actions,
-            yocto(100),
-            1,
-            0,
-            &record,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_locked_patoshi_rejects_non_transfer_stake_actions() {
-        use near_primitives::action::FunctionCallAction;
-        use near_primitives::types::Gas;
-
-        let signer: AccountId = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
-        let receiver: AccountId = "bob.near".parse().unwrap();
-        let actions = vec![Action::FunctionCall(Box::new(FunctionCallAction {
-            method_name: "foo".to_string(),
-            args: vec![],
-            gas: Gas::from_gas(1),
-            deposit: yocto(0),
-        }))];
-        let record =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-
-        let result = validate_locked_patoshi_transaction(
-            &signer,
-            &receiver,
-            &actions,
-            yocto(100),
-            1,
-            0,
-            &record,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_locked_patoshi_floor_violation_is_rejected() {
-        use near_primitives::transaction::TransferAction;
-
-        let signer: AccountId = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
-        let receiver = foundation_account_id();
-        let actions = vec![Action::Transfer(TransferAction { deposit: yocto(10) })];
-        let record =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-
-        let result = validate_locked_patoshi_transaction(
-            &signer,
-            &receiver,
-            &actions,
-            yocto(99),
-            1,
-            0,
-            &record,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_patoshi_unlock_trigger_requires_zero_transfer_to_foundation() {
-        use near_primitives::transaction::TransferAction;
-
-        let foundation = foundation_account_id();
-        let non_foundation: AccountId = "bob.near".parse().unwrap();
-        let zero_transfer = vec![Action::Transfer(TransferAction { deposit: yocto(0) })];
-        let non_zero_transfer = vec![Action::Transfer(TransferAction { deposit: yocto(1) })];
-
-        assert!(is_patoshi_unlock_trigger(&foundation, &zero_transfer));
-        assert!(!is_patoshi_unlock_trigger(&foundation, &non_zero_transfer));
-        assert!(!is_patoshi_unlock_trigger(&non_foundation, &zero_transfer));
-    }
-
-    #[test]
-    fn test_maybe_schedule_patoshi_unlock_sets_unlock_epoch_once() {
-        use near_primitives::transaction::TransferAction;
-
-        let foundation = foundation_account_id();
-        let actions = vec![Action::Transfer(TransferAction { deposit: yocto(0) })];
-        let mut record =
-            PatoshiRecord { genesis_balance: yocto(100), is_locked: true, unlock_epoch: None };
-
-        let scheduled = maybe_schedule_patoshi_unlock(&mut record, &foundation, &actions, 10);
-        assert_eq!(scheduled, Some(10 + PATOSHI_UNLOCK_DELAY_EPOCHS));
-        assert_eq!(record.unlock_epoch, Some(10 + PATOSHI_UNLOCK_DELAY_EPOCHS));
-
-        // A second request while already scheduled should be a no-op.
-        let scheduled_again = maybe_schedule_patoshi_unlock(&mut record, &foundation, &actions, 11);
-        assert_eq!(scheduled_again, None);
-        assert_eq!(record.unlock_epoch, Some(10 + PATOSHI_UNLOCK_DELAY_EPOCHS));
     }
 
     #[test]

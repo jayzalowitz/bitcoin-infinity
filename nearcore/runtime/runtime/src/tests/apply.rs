@@ -209,6 +209,122 @@ fn setup_runtime_for_shard(
 }
 
 #[test]
+fn test_apply_patoshi_v88_ignores_legacy_bytes_and_v89_freezes_legacy_account() {
+    use crate::bitcoin_tx::{
+        PATOSHI_INDEX_DATA_KEY, PATOSHI_RECORD_DATA_KEY, PatoshiRecord, foundation_account_id,
+    };
+    use near_store::{get, set};
+
+    let owner = alice_account();
+    let receiver = bob_account();
+    let foundation = foundation_account_id();
+    let balance = Balance::from_near(100);
+    let deposit = Balance::from_near(20);
+    let shard = ShardUId::single_shard();
+    let (runtime, tries, root, mut apply_state, signers, epoch_info) = setup_runtime(
+        vec![owner.clone(), foundation.clone(), receiver.clone()],
+        balance,
+        Balance::ZERO,
+        Gas::from_teragas(1000),
+    );
+    let version = ProtocolFeature::PatoshiOwnerAuthorization.protocol_version();
+    assert_eq!(version, 89);
+    apply_state.current_protocol_version = version - 1;
+    apply_state.config = Arc::new(RuntimeConfig::test_protocol_version(version - 1));
+
+    let record_key =
+        TrieKey::ContractData { account_id: owner.clone(), key: PATOSHI_RECORD_DATA_KEY.to_vec() };
+    let legacy = PatoshiRecord {
+        genesis_balance: Balance::from_near(90),
+        is_locked: true,
+        unlock_epoch: None,
+    };
+    let mut state = tries.new_trie_update(shard, root);
+    set(&mut state, record_key.clone(), &legacy);
+    set(
+        &mut state,
+        TrieKey::ContractData {
+            account_id: foundation.clone(),
+            key: PATOSHI_INDEX_DATA_KEY.to_vec(),
+        },
+        &vec![owner.to_string()],
+    );
+    state.commit(StateChangeCause::InitialState);
+    let mut store_update = tries.store_update();
+    let root = tries.apply_all(&state.finalize().unwrap().trie_changes, shard, &mut store_update);
+    store_update.commit();
+
+    let validator_update = Some(ValidatorAccountsUpdate {
+        stake_info: Default::default(),
+        validator_rewards: Default::default(),
+        last_proposals: Default::default(),
+        protocol_treasury_account_id: None,
+    });
+    let apply = |root, state: &ApplyState, transactions: Vec<SignedTransaction>| {
+        let valid = vec![true; transactions.len()];
+        runtime
+            .apply(
+                tries.get_trie_for_shard(shard, root),
+                &validator_update,
+                state,
+                &[],
+                SignedValidPeriodTransactions::new(transactions, valid),
+                &epoch_info,
+                Default::default(),
+            )
+            .unwrap()
+    };
+    let make_transfer = |nonce, receiver, amount| {
+        SignedTransaction::send_money(
+            nonce,
+            owner.clone(),
+            receiver,
+            &signers[0],
+            amount,
+            CryptoHash::default(),
+        )
+    };
+    let result = apply(
+        root,
+        &apply_state,
+        vec![
+            make_transfer(1, foundation.clone(), Balance::ZERO),
+            make_transfer(2, receiver, deposit),
+        ],
+    );
+    assert_eq!(result.outcomes.len(), 2);
+    for outcome in &result.outcomes {
+        assert_matches!(outcome.outcome.status, ExecutionStatus::SuccessReceiptId(_));
+    }
+    let root = commit_apply_result(&result, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    assert_eq!(get::<PatoshiRecord>(&state, &record_key).unwrap(), Some(legacy.clone()));
+    assert_eq!(get_account(&state, &foundation).unwrap().unwrap().amount(), balance);
+    let owner_amount = get_account(&state, &owner).unwrap().unwrap().amount();
+    assert!(owner_amount < legacy.genesis_balance);
+
+    apply_state.current_protocol_version = version;
+    apply_state.config = Arc::new(RuntimeConfig::test_protocol_version(version));
+    let result =
+        apply(root, &apply_state, vec![make_transfer(3, foundation.clone(), Balance::ZERO)]);
+    assert_matches!(
+        &result.outcomes[0].outcome.status,
+        ExecutionStatus::Failure(TxExecutionError::InvalidTxError(
+            InvalidTxError::ActionsValidation(
+                near_primitives::errors::ActionsValidationError::UnsupportedProtocolFeature {
+                    protocol_feature, ..
+                }
+            )
+        )) if protocol_feature == "patoshi_locked_requires_owner_authorization"
+    );
+    let root = commit_apply_result(&result, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    assert_eq!(get::<PatoshiRecord>(&state, &record_key).unwrap(), Some(legacy));
+    assert_eq!(get_account(&state, &owner).unwrap().unwrap().amount(), owner_amount);
+    assert_eq!(get_account(&state, &foundation).unwrap().unwrap().amount(), balance);
+}
+
+#[test]
 fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     use crate::bitcoin_tx::{
         PATOSHI_AUTH_GAS, PATOSHI_AUTH_METHOD, PATOSHI_INDEX_DATA_KEY,
@@ -225,8 +341,11 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
         near_crypto::bitcoin_utils::derive_bitcoin_uncompressed_p2pkh(&owner_key).parse().unwrap();
     let owner_signer =
         InMemorySigner::from_seed(owner.clone(), KeyType::SECP256K1, "Patoshi test owner");
-    let second_owner_key = PublicKey::from_seed(KeyType::SECP256K1, "Patoshi surplus test owner");
-    let PublicKey::SECP256K1(second_owner_key) = second_owner_key else { unreachable!() };
+    let second_owner_secret =
+        SecretKey::from_seed(KeyType::SECP256K1, "Patoshi surplus test owner");
+    let PublicKey::SECP256K1(second_owner_key) = second_owner_secret.public_key() else {
+        unreachable!()
+    };
     let second_owner: AccountId =
         near_crypto::bitcoin_utils::derive_bitcoin_address_from_pubkey(&second_owner_key)
             .parse()
@@ -299,28 +418,31 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
             )
             .unwrap()
     };
-    let make_proof =
-        |nonce: u64, operation: &[u8], digest_domain: &[u8; 32], secret: &SecretKey| {
-            // Encode the adapter wire independently of the runtime's Borsh proof structs.
-            let mut message = b"bitinfinity:patoshi:authorize:v1\0".to_vec();
-            message.extend_from_slice(digest_domain);
-            message.extend_from_slice(&borsh::to_vec(owner.as_str()).unwrap());
-            message.extend_from_slice(&nonce.to_le_bytes());
-            message.extend_from_slice(operation);
-            let Signature::SECP256K1(signature) = secret.sign(hash(&message).as_ref()) else {
-                unreachable!()
-            };
-            let signature: [u8; 65] = signature.into();
-            let mut args = nonce.to_le_bytes().to_vec();
-            args.extend_from_slice(operation);
-            args.extend_from_slice(&signature);
-            Action::FunctionCall(Box::new(FunctionCallAction {
-                method_name: PATOSHI_AUTH_METHOD.to_owned(),
-                args,
-                gas: PATOSHI_AUTH_GAS,
-                deposit: Balance::ZERO,
-            }))
+    let make_proof = |account_id: &AccountId,
+                      nonce: u64,
+                      operation: &[u8],
+                      digest_domain: &[u8; 32],
+                      secret: &SecretKey| {
+        // Encode the adapter wire independently of the runtime's Borsh proof structs.
+        let mut message = b"bitinfinity:patoshi:authorize:v1\0".to_vec();
+        message.extend_from_slice(digest_domain);
+        message.extend_from_slice(&borsh::to_vec(account_id.as_str()).unwrap());
+        message.extend_from_slice(&nonce.to_le_bytes());
+        message.extend_from_slice(operation);
+        let Signature::SECP256K1(signature) = secret.sign(hash(&message).as_ref()) else {
+            unreachable!()
         };
+        let signature: [u8; 65] = signature.into();
+        let mut args = nonce.to_le_bytes().to_vec();
+        args.extend_from_slice(operation);
+        args.extend_from_slice(&signature);
+        Action::FunctionCall(Box::new(FunctionCallAction {
+            method_name: PATOSHI_AUTH_METHOD.to_owned(),
+            args,
+            gas: PATOSHI_AUTH_GAS,
+            deposit: Balance::ZERO,
+        }))
+    };
     let sponsor_tx = |nonce, action| {
         SignedTransaction::from_actions(
             nonce,
@@ -338,10 +460,10 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     let mut stake_operation = vec![1];
     stake_operation.extend_from_slice(&stake.as_yoctonear().to_le_bytes());
     stake_operation.extend_from_slice(&raw_validator_key.0);
-    let stake_proof = make_proof(0, &stake_operation, &domain, &owner_secret);
+    let stake_proof = make_proof(&owner, 0, &stake_operation, &domain, &owner_secret);
     let wrong_secret = SecretKey::from_seed(KeyType::SECP256K1, "unrelated Patoshi test signer");
-    let wrong_signer = make_proof(0, &[0], &domain, &wrong_secret);
-    let wrong_domain = make_proof(0, &[0], &[32; 32], &owner_secret);
+    let wrong_signer = make_proof(&owner, 0, &[0], &domain, &wrong_secret);
+    let wrong_domain = make_proof(&owner, 0, &[0], &[32; 32], &owner_secret);
 
     let ordinary_zero_transfer = SignedTransaction::send_money(
         1,
@@ -455,7 +577,7 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
         floor.checked_add(surplus).unwrap(),
     );
 
-    let unlock = sponsor_tx(5, make_proof(1, &[0], &domain, &owner_secret));
+    let unlock = sponsor_tx(5, make_proof(&owner, 1, &[0], &domain, &owner_secret));
     let sent = apply(root, &apply_state, vec![unlock], &[]);
     assert_matches!(sent.outcomes[0].outcome.status, ExecutionStatus::SuccessReceiptId(_));
     let root = commit_apply_result(&sent, &mut apply_state, &tries, shard);
@@ -475,7 +597,7 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     let spend = SignedTransaction::send_money(
         1,
         owner.clone(),
-        sponsor,
+        sponsor.clone(),
         &owner_signer,
         Balance::from_near(1),
         CryptoHash::default(),
@@ -494,6 +616,55 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     let account = get_account(&state, &owner).unwrap().unwrap();
     assert!(account.amount().checked_add(account.locked()).unwrap() < floor);
     assert!(get_access_key(&state, &owner, &owner_signer.public_key()).unwrap().is_some());
+
+    // Generated genesis does not combine an active lock and a PQ commitment.
+    // In custom state that does, even a valid original-owner ECDSA proof must fail.
+    apply_state.current_protocol_version = ProtocolFeature::BitcoinPostQuantum.protocol_version();
+    let mut custom_state = tries.new_trie_update(shard, root);
+    let mut pq_account = get_account(&custom_state, &second_owner).unwrap().unwrap();
+    pq_account.set_bitcoin_pq_key(hash(b"test PQ commitment")).unwrap();
+    set_account(&mut custom_state, second_owner.clone(), &pq_account);
+    custom_state.commit(StateChangeCause::InitialState);
+    let mut store_update = tries.store_update();
+    let root =
+        tries.apply_all(&custom_state.finalize().unwrap().trie_changes, shard, &mut store_update);
+    store_update.commit();
+
+    let pq_attempts = [&[0u8][..], &stake_operation]
+        .into_iter()
+        .enumerate()
+        .map(|(i, operation)| {
+            SignedTransaction::from_actions(
+                6 + i as u64,
+                sponsor.clone(),
+                second_owner.clone(),
+                &sponsor_signer,
+                vec![make_proof(&second_owner, 0, operation, &domain, &second_owner_secret)],
+                CryptoHash::default(),
+            )
+        })
+        .collect();
+    let sent = apply(root, &apply_state, pq_attempts, &[]);
+    assert_eq!(sent.outgoing_receipts.len(), 2);
+    let root = commit_apply_result(&sent, &mut apply_state, &tries, shard);
+    let rejected = apply(root, &apply_state, vec![], &sent.outgoing_receipts);
+    for outcome in &rejected.outcomes {
+        assert_matches!(
+            &outcome.outcome.status,
+            ExecutionStatus::Failure(TxExecutionError::ActionError(error))
+                if matches!(&error.kind, ActionErrorKind::FunctionCallError(
+                    FunctionCallError::ExecutionError(message)
+                ) if message.contains("post-quantum account"))
+        );
+    }
+    assert_eq!(rejected.outcomes.len(), 2);
+    assert!(rejected.validator_proposals.is_empty());
+    let root = commit_apply_result(&rejected, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    assert_eq!(get_account(&state, &second_owner).unwrap(), Some(pq_account));
+    let second_record = get::<PatoshiOwnerRecord>(&state, &second_record_key).unwrap().unwrap();
+    assert_eq!(second_record.unlock_at_ns, 0);
+    assert_eq!(second_record.next_nonce, 0);
 }
 
 #[test]

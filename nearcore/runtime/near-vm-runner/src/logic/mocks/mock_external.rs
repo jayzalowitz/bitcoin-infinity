@@ -582,6 +582,10 @@ impl External for MockedExternal {
     fn post_quantum_keys_enabled(&self) -> bool {
         true
     }
+
+    fn bitcoin_post_quantum_keys_enabled(&self) -> bool {
+        true
+    }
 }
 
 impl crate::Contract for MockedExternal {

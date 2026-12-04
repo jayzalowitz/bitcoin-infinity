@@ -468,22 +468,6 @@ pub(crate) fn apply_delegate_action(
     signed_delegate_action: VersionedSignedDelegateActionRef<'_>,
     result: &mut ActionResult,
 ) -> Result<(), RuntimeError> {
-    // The receipt action guard handles all delegate actions on locked accounts.
-    let legacy_locked = !ProtocolFeature::PatoshiOwnerAuthorization
-        .enabled(apply_state.current_protocol_version)
-        && crate::bitcoin_tx::get_patoshi_record(state_update, sender_id)?.is_some_and(|record| {
-            crate::bitcoin_tx::is_patoshi_locked(&record, apply_state.epoch_height)
-        });
-    if legacy_locked {
-        result.result = Err(ActionErrorKind::DelegateActionAccessKeyError(
-            InvalidAccessKeyError::MethodNameMismatch {
-                method_name: "Patoshi locked account cannot use DelegateAction".to_string(),
-            },
-        )
-        .into());
-        return Ok(());
-    }
-
     // The inner delegate signature is verified below, here on the receiver shard.
     // Meter its verification compute against this shard's `compute_limit`; the gas
     // for it was already burnt at tx conversion on the signer shard. Without the

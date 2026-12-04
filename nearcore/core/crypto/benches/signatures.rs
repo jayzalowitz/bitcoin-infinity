@@ -1,4 +1,4 @@
-//! Criterion benchmarks comparing ed25519, secp256k1, and ML-DSA-65.
+//! Criterion benchmarks comparing Ed25519, secp256k1, pure ML-DSA-65, and hybrid Ed25519 plus ML-DSA-65.
 //!
 //! Run with `cargo bench -p near-crypto --bench signatures`.
 //!
@@ -11,10 +11,11 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use near_crypto::{KeyType, PublicKey, SecretKey, Signature};
 use sha2::{Digest, Sha256};
 
-const SCHEMES: [(KeyType, &str); 3] = [
+const SCHEMES: [(KeyType, &str); 4] = [
     (KeyType::ED25519, "ed25519"),
     (KeyType::SECP256K1, "secp256k1"),
     (KeyType::MLDSA65, "ml-dsa-65"),
+    (KeyType::Ed25519MlDsa65, "ed25519-ml-dsa-65"),
 ];
 
 fn bench_keygen(c: &mut Criterion) {

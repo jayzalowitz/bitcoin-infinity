@@ -42,11 +42,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
       - name: Build the consensus node
         run: cargo build --locked -p neard
+      - name: Exercise finalized post-quantum transactions on a fresh node
+        working-directory: .
+        run: |
+          cargo +stable build --locked -p bitinfinity-neard -p bitinfinity-tools -p bitinfinity-btcrpc
+          python3 scripts/launch/test_pq_node.py
       - name: Verify Bitcoin ownership and post-quantum consensus rules
         run: |
           cargo test --locked -p node-runtime --features test_features --lib patoshi
           cargo test --locked -p node-runtime --features test_features --lib enrolled_bitcoin_account_rejects_classical_spends_and_rotates
           cargo test --locked -p near-chain --features test_features --lib hybrid_validator_retains_the_existing_vrf
+          cargo test --locked -p near-primitives --features test_features --lib published_parity_and_reconstruction_are_compatible
+      - name: Verify the estimator database migration
+        run: cargo test --locked -p estimator-warehouse
 
   vm-crypto:
     name: VM and crypto compatibility
@@ -79,6 +87,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
       - name: Compile crypto and VM tests
         run: |
+          cargo check --locked -p near-crypto --benches
           cargo test --locked -p near-crypto --lib --no-run
           cargo test --locked -p near-vm-runner --features test_features --lib --no-run
       - name: Save compiled VM tests
@@ -94,7 +103,7 @@ jobs:
         run: |
           cargo test --locked -p near-crypto --lib
           cargo test --locked -p near-vm-runner --features test_features --lib -- \
-            p256_verify runtime_errors::test_trap tests::cache::test_wasmtime_ \
+            p256_verify contract_key_decoding_respects_each_protocol_gate runtime_errors::test_trap tests::cache::test_wasmtime_ \
             wasmtime_runner::trap_classification::tests::test_all_wasmtime_traps_classified \
             wasmtime_runner::test_loaded_module_weight::loaded_module_weight_covers_the_retained_heap
 
@@ -223,13 +232,13 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Audit workspace dependencies
-        run: cargo audit
+        run: cargo audit -D unsound -D yanked --file Cargo.lock
 
       - name: Audit near-account-id dependencies
-        run: cargo audit --file near-account-id/Cargo.lock
+        run: cargo audit -D unsound -D yanked --file near-account-id/Cargo.lock
 
       - name: Audit node runtime dependencies
-        run: cargo audit --file nearcore/Cargo.lock
+        run: cargo audit -D unsound -D yanked --file nearcore/Cargo.lock
 
   # ─────────────────────────────────────────────
   # Fuzz (short run on CI — full runs are nightly)

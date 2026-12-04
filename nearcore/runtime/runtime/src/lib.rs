@@ -1951,7 +1951,8 @@ impl Runtime {
         Ok(())
     }
 
-    /// Sweeps Patoshi excess above genesis floor to foundation at epoch transition.
+    /// Sweeps excess above the v2 genesis floor at epoch transition. This uses
+    /// the foundation shard's index, so its owners must live on that shard.
     ///
     /// Sweep amount is limited to liquid balance to preserve staking invariants.
     fn sweep_patoshi_excess(
@@ -1959,6 +1960,10 @@ impl Runtime {
         state_update: &mut TrieUpdate,
         apply_state: &ApplyState,
     ) -> Result<(), RuntimeError> {
+        if !ProtocolFeature::PatoshiOwnerAuthorization.enabled(apply_state.current_protocol_version)
+        {
+            return Ok(());
+        }
         let epoch_height = apply_state.epoch_height;
         let patoshi_accounts = bitcoin_tx::get_patoshi_index(state_update)?;
         if patoshi_accounts.is_empty() {
@@ -1969,21 +1974,12 @@ impl Runtime {
         let mut swept_accounts: usize = 0;
 
         for account_id in patoshi_accounts {
-            let floor = if ProtocolFeature::PatoshiOwnerAuthorization
-                .enabled(apply_state.current_protocol_version)
-            {
-                bitcoin_tx::get_patoshi_owner_lock(
-                    state_update,
-                    &account_id,
-                    apply_state.block_timestamp,
-                )?
-                .map(|lock| lock.floor())
-            } else {
-                bitcoin_tx::get_patoshi_record(state_update, &account_id)?
-                    .filter(|record| bitcoin_tx::is_patoshi_locked(record, epoch_height))
-                    .map(|record| record.genesis_balance)
-            };
-            let Some(floor) = floor else {
+            let Some(bitcoin_tx::PatoshiLock::Owner(record)) = bitcoin_tx::get_patoshi_owner_lock(
+                state_update,
+                &account_id,
+                apply_state.block_timestamp,
+            )?
+            else {
                 continue;
             };
 
@@ -1994,8 +1990,11 @@ impl Runtime {
                 ))
             })?;
 
-            let (sweep_amount, unswept_excess) =
-                bitcoin_tx::compute_patoshi_sweep(account.amount(), account.locked(), floor);
+            let (sweep_amount, unswept_excess) = bitcoin_tx::compute_patoshi_sweep(
+                account.amount(),
+                account.locked(),
+                record.genesis_balance,
+            );
             if sweep_amount == Balance::ZERO {
                 if unswept_excess > Balance::ZERO {
                     tracing::warn!(
@@ -2577,56 +2576,6 @@ impl Runtime {
                             continue;
                         }
                     }
-                    let legacy_record = if owner_authorization {
-                        None
-                    } else {
-                        bitcoin_tx::get_patoshi_record(&processing_state.state_update, signer_id)?
-                    };
-                    if let Some(mut record) = legacy_record {
-                        let post_tx_total_balance = result
-                            .new_account_amount
-                            .checked_add(account.locked())
-                            .ok_or(IntegerOverflowError)?;
-                        if let Err(error) = bitcoin_tx::validate_locked_patoshi_transaction(
-                            signer_id,
-                            tx.transaction.receiver_id(),
-                            if pq_account.is_some() { &[] } else { tx.transaction.actions() },
-                            post_tx_total_balance,
-                            processing_state.apply_state.epoch_height,
-                            processing_state.protocol_version,
-                            &record,
-                        ) {
-                            metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
-                            tracing::debug!(
-                                %tx_hash,
-                                error = &error as &dyn std::error::Error,
-                                "transaction rejected by Patoshi guard"
-                            );
-                            let outcome = ExecutionOutcomeWithId::failed(tx, error);
-                            processing_state.outcomes.push(outcome);
-                            continue;
-                        }
-
-                        if let Some(unlock_epoch) = bitcoin_tx::maybe_schedule_patoshi_unlock(
-                            &mut record,
-                            tx.transaction.receiver_id(),
-                            tx.transaction.actions(),
-                            processing_state.apply_state.epoch_height,
-                        ) {
-                            bitcoin_tx::set_patoshi_record(
-                                &mut processing_state.state_update,
-                                signer_id,
-                                &record,
-                            );
-                            tracing::info!(
-                                %tx_hash,
-                                signer_id = %signer_id,
-                                unlock_epoch,
-                                "Patoshi unlock scheduled"
-                            );
-                        }
-                    }
-
                     let receipt_id = create_receipt_id_from_transaction(
                         tx_hash,
                         processing_state.apply_state.block_height,

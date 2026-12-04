@@ -646,4 +646,9 @@ pub trait External {
     fn set_refund_to(&mut self, receipt_index: ReceiptIndex, refund_to: AccountId);
 
     fn post_quantum_keys_enabled(&self) -> bool;
+
+    /// Whether contract promises can carry the fork's hybrid staking and access keys.
+    fn bitcoin_post_quantum_keys_enabled(&self) -> bool {
+        false
+    }
 }

@@ -168,24 +168,24 @@ pub(crate) enum Promise {
 pub(crate) struct PublicKeyBuffer(Result<near_crypto::PublicKey, ()>);
 
 impl PublicKeyBuffer {
-    pub(crate) fn new(data: &[u8], post_quantum_keys_enabled: bool) -> Self {
+    pub(crate) fn new(
+        data: &[u8],
+        post_quantum_keys_enabled: bool,
+        bitcoin_post_quantum_keys_enabled: bool,
+    ) -> Self {
         use near_crypto::PublicKey;
 
         let deserialize_res: Result<PublicKey, ()> =
             borsh::BorshDeserialize::try_from_slice(data).map_err(|_| ());
 
-        let final_res = match deserialize_res {
-            Ok(PublicKey::ED25519(_)) | Ok(PublicKey::SECP256K1(_)) | Err(_) => deserialize_res,
-            Ok(PublicKey::MLDSA65(_)) => {
-                if post_quantum_keys_enabled {
-                    deserialize_res
-                } else {
-                    // Post quantum keys not enabled, simulate serialization failure
-                    Err(())
-                }
-            }
-        };
-        Self(final_res)
+        Self(deserialize_res.and_then(|key| {
+            let enabled = match &key {
+                PublicKey::ED25519(_) | PublicKey::SECP256K1(_) => true,
+                PublicKey::MLDSA65(_) => post_quantum_keys_enabled,
+                PublicKey::Ed25519MlDsa65(_) => bitcoin_post_quantum_keys_enabled,
+            };
+            enabled.then_some(key).ok_or(())
+        }))
     }
 
     pub(crate) fn decode(self) -> Result<near_crypto::PublicKey> {
@@ -303,4 +303,25 @@ impl std::fmt::Debug for VMOutcome {
 pub(crate) enum GlobalContractIdentifierPtrData {
     CodeHash { code_hash_len: u64, code_hash_ptr: u64 },
     AccountId { account_id_len: u64, account_id_ptr: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PublicKeyBuffer;
+    use near_crypto::{KeyType, PublicKey};
+
+    #[test]
+    fn contract_key_decoding_respects_each_protocol_gate() {
+        let decode = |kind, upstream, hybrid| {
+            let key = PublicKey::empty(kind);
+            let bytes = borsh::to_vec(&key).unwrap();
+            PublicKeyBuffer::new(&bytes, upstream, hybrid).decode().is_ok()
+        };
+        assert!(decode(KeyType::ED25519, false, false));
+        assert!(decode(KeyType::SECP256K1, false, false));
+        assert!(!decode(KeyType::MLDSA65, false, false));
+        assert!(decode(KeyType::MLDSA65, true, false));
+        assert!(!decode(KeyType::Ed25519MlDsa65, true, false));
+        assert!(decode(KeyType::Ed25519MlDsa65, true, true));
+    }
 }

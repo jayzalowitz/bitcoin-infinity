@@ -1,5 +1,5 @@
 //! Custom benchmark harness that measures the *distribution* of verify
-//! times — not just the mean — for ed25519, secp256k1, and ML-DSA-65.
+//! times — not just the mean — for Ed25519, secp256k1, pure ML-DSA-65, and hybrid Ed25519 plus ML-DSA-65.
 //!
 //! ML-DSA verify time is variable (rejection sampling), so a mean is
 //! insufficient for gas-cost calibration. We need p99/p99.9/max to
@@ -24,10 +24,11 @@ use std::time::Instant;
 
 const N: usize = 10_000;
 const WARMUP: usize = 100;
-const SCHEMES: [(KeyType, &str); 3] = [
+const SCHEMES: [(KeyType, &str); 4] = [
     (KeyType::ED25519, "ed25519"),
     (KeyType::SECP256K1, "secp256k1"),
     (KeyType::MLDSA65, "ml-dsa-65"),
+    (KeyType::Ed25519MlDsa65, "ed25519-ml-dsa-65"),
 ];
 
 struct Stats {
@@ -56,19 +57,12 @@ fn percentile(sorted_ns: &[u128], p: f64) -> u128 {
     sorted_ns[idx]
 }
 
-fn pubkey_size(pk: &PublicKey) -> usize {
-    match pk {
-        PublicKey::ED25519(_) => 32,
-        PublicKey::SECP256K1(_) => 64,
-        PublicKey::MLDSA65(k) => k.0.len(),
-    }
-}
-
 fn sig_size(sig: &Signature) -> usize {
     match sig {
         Signature::ED25519(_) => 64,
         Signature::SECP256K1(_) => 65,
         Signature::MLDSA65(s) => s.0.len(),
+        Signature::Ed25519MlDsa65(s) => s.len(),
     }
 }
 
@@ -183,7 +177,7 @@ fn bench_one(mode: Mode, key_type: KeyType, name: &'static str) -> Stats {
     let mean_f = mean as f64;
     let var: f64 = samples.iter().map(|&x| (x as f64 - mean_f).powi(2)).sum::<f64>() / N as f64;
     let stddev_ns = var.sqrt();
-    let pubkey_bytes = pubkey_size(&iters[0].0);
+    let pubkey_bytes = iters[0].0.key_data().len();
     let sig_bytes = sig_size(&iters[0].1);
 
     Stats {
