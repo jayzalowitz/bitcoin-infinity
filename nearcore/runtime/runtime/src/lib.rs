@@ -480,41 +480,55 @@ impl Runtime {
             result.result = Err(e);
             return Ok(result);
         }
-        if let Some(lock) = patoshi_lock {
-            match action {
-                // Incoming transfers and refunds credit the locked account.
-                Action::Transfer(_) => (),
-                Action::FunctionCall(call)
-                    if is_the_only_action
-                        && !is_refund
-                        && call.method_name == bitcoin_tx::PATOSHI_AUTH_METHOD =>
-                {
-                    if let bitcoin_tx::PatoshiLock::Owner(record) = lock {
-                        bitcoin_tx::apply_patoshi_owner_operation(
-                            state_update,
-                            apply_state,
-                            account_id,
-                            account.as_mut().expect(EXPECT_ACCOUNT_EXISTS),
-                            record,
-                            call,
-                            epoch_info_provider,
-                            &mut result,
-                        )?;
-                    } else {
-                        result.result = Err(bitcoin_tx::patoshi_action_error(
-                            "Legacy Patoshi lock has no original owner record",
-                        )
-                        .into());
-                    }
-                    return Ok(result);
-                }
-                _ => {
+        match (action, patoshi_lock) {
+            (Action::FunctionCall(call), lock)
+                if call.method_name == bitcoin_tx::PATOSHI_AUTH_METHOD
+                    && ProtocolFeature::PatoshiOwnerAuthorization
+                        .enabled(apply_state.current_protocol_version) =>
+            {
+                if !is_the_only_action || is_refund {
                     result.result = Err(bitcoin_tx::patoshi_action_error(
-                        "Action is unavailable on a locked Patoshi account",
+                        "Patoshi proof requires a single fee-paying action",
                     )
                     .into());
-                    return Ok(result);
+                } else {
+                    match lock {
+                        Some(bitcoin_tx::PatoshiLock::Owner(record)) => {
+                            bitcoin_tx::apply_patoshi_owner_operation(
+                                state_update,
+                                apply_state,
+                                account_id,
+                                account.as_mut().expect(EXPECT_ACCOUNT_EXISTS),
+                                record,
+                                call,
+                                epoch_info_provider,
+                                &mut result,
+                            )?;
+                        }
+                        Some(bitcoin_tx::PatoshiLock::Legacy(_)) => {
+                            result.result = Err(bitcoin_tx::patoshi_action_error(
+                                "Legacy Patoshi lock has no original owner record",
+                            )
+                            .into());
+                        }
+                        None => {
+                            result.result = Err(bitcoin_tx::patoshi_action_error(
+                                "Account has no active Patoshi lock",
+                            )
+                            .into());
+                        }
+                    }
                 }
+                return Ok(result);
+            }
+            // Incoming transfers and refunds credit the locked account.
+            (Action::Transfer(_), Some(_)) | (_, None) => (),
+            (_, Some(_)) => {
+                result.result = Err(bitcoin_tx::patoshi_action_error(
+                    "Action is unavailable on a locked Patoshi account",
+                )
+                .into());
+                return Ok(result);
             }
         }
         match action {

@@ -190,8 +190,9 @@ fn setup_runtime_for_shard(
 #[test]
 fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     use crate::bitcoin_tx::{
-        PATOSHI_AUTH_GAS, PATOSHI_AUTH_METHOD, PATOSHI_OWNER_RECORD_DATA_KEY,
-        PATOSHI_UNLOCK_DELAY_NS, PatoshiOwnerRecord, foundation_account_id,
+        PATOSHI_AUTH_GAS, PATOSHI_AUTH_METHOD, PATOSHI_INDEX_DATA_KEY,
+        PATOSHI_OWNER_RECORD_DATA_KEY, PATOSHI_UNLOCK_DELAY_NS, PatoshiOwnerRecord,
+        foundation_account_id,
     };
     use near_crypto::{SecretKey, Signature};
     use near_store::{get, set};
@@ -245,6 +246,14 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
         PatoshiOwnerRecord { genesis_balance: floor, domain, unlock_at_ns: 0, next_nonce: 0 };
     set(&mut initial_state, record_key.clone(), &genesis_record);
     set(&mut initial_state, second_record_key.clone(), &genesis_record);
+    set(
+        &mut initial_state,
+        TrieKey::ContractData {
+            account_id: foundation_account_id(),
+            key: PATOSHI_INDEX_DATA_KEY.to_vec(),
+        },
+        &vec![owner.to_string(), second_owner.to_string()],
+    );
     let mut second_account = get_account(&initial_state, &second_owner).unwrap().unwrap();
     second_account.set_amount(floor.checked_add(Balance::from_near(1)).unwrap());
     set_account(&mut initial_state, second_owner.clone(), &second_account);
@@ -322,7 +331,7 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     );
     let zero_transfer_from_surplus = SignedTransaction::send_money(
         1,
-        second_owner,
+        second_owner.clone(),
         foundation_account_id(),
         &second_owner_signer,
         Balance::ZERO,
@@ -393,6 +402,36 @@ fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
     assert_eq!(account.locked(), stake);
     assert_eq!(account.amount().checked_add(account.locked()), Some(floor));
     assert_eq!(get::<PatoshiOwnerRecord>(&state, &record_key).unwrap().unwrap().next_nonce, 1);
+
+    let surplus =
+        get_account(&state, &second_owner).unwrap().unwrap().amount().checked_sub(floor).unwrap();
+    assert!(surplus > Balance::ZERO);
+    let validator_update = Some(ValidatorAccountsUpdate {
+        stake_info: Default::default(),
+        validator_rewards: Default::default(),
+        last_proposals: Default::default(),
+        protocol_treasury_account_id: None,
+    });
+    let swept = runtime
+        .apply(
+            tries.get_trie_for_shard(shard, root),
+            &validator_update,
+            &apply_state,
+            &[],
+            SignedValidPeriodTransactions::empty(),
+            &epoch_info,
+            Default::default(),
+        )
+        .unwrap();
+    let root = commit_apply_result(&swept, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    let swept_owner = get_account(&state, &owner).unwrap().unwrap();
+    assert_eq!(swept_owner.amount().checked_add(swept_owner.locked()), Some(floor));
+    assert_eq!(get_account(&state, &second_owner).unwrap().unwrap().amount(), floor);
+    assert_eq!(
+        get_account(&state, &foundation_account_id()).unwrap().unwrap().amount(),
+        floor.checked_add(surplus).unwrap(),
+    );
 
     let unlock = sponsor_tx(5, make_proof(1, &[0], &domain, &owner_secret));
     let sent = apply(root, &apply_state, vec![unlock], &[]);
