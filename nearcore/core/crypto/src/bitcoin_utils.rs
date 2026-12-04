@@ -180,42 +180,30 @@ fn bech32_encode(hrp: &str, witness_version: u8, program: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SecretKey;
+    use secp256k1::SecretKey as Secp256k1SecretKey;
+
+    const COMPRESSED_P2PKH: &str = "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH";
+    const UNCOMPRESSED_P2PKH: &str = "1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm";
+
+    fn generator_point() -> Secp256K1PublicKey {
+        let mut scalar = [0; 32];
+        scalar[31] = 1;
+        let secret = Secp256k1SecretKey::from_slice(&scalar).unwrap();
+        SecretKey::SECP256K1(secret).public_key().unwrap_as_secp256k1().clone()
+    }
 
     #[test]
     fn test_bitcoin_address_derivation() {
-        // Test with a known Bitcoin address and its corresponding public key
-        // This is a test vector from Bitcoin test data
-        // Public key (uncompressed, 64 bytes after 0x04 prefix)
-        let pubkey_bytes = [
-            0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x69, 0x24, 0xef, 0xb5,
-            0x22, 0xfe, 0x9a, 0x05, 0x1f, 0xb7, 0x01, 0x6d, 0x83, 0x6d, 0x35, 0x26, 0x78, 0xd9,
-            0x47, 0x81, 0xd5, 0xd9, 0x7c, 0xe4, 0x26, 0x9b, 0x28, 0x92, 0xd0, 0xb8, 0x99, 0xb1,
-            0x0d, 0x6b, 0x97, 0x8b, 0x5b, 0x1d, 0x17, 0xd0, 0x05, 0x4b, 0x1f, 0x0f, 0x4d, 0x0d,
-            0x0b, 0xb6, 0x3a, 0xa0, 0xbb, 0x1c, 0x8e, 0x9a,
-        ];
-
-        let pubkey = Secp256K1PublicKey::try_from(&pubkey_bytes[..]).unwrap();
+        let pubkey = generator_point();
         let address = derive_bitcoin_address_from_pubkey(&pubkey);
 
-        // Expected address for this public key
-        // This should match the known Bitcoin address
-        assert!(!address.is_empty());
-        assert!(address.starts_with('1'));
-        assert!(address.len() >= 25 && address.len() <= 34);
+        assert_eq!(address, COMPRESSED_P2PKH);
     }
 
     #[test]
     fn test_p2wpkh_address_derivation() {
-        // Same test key — verify P2WPKH (bech32) derivation
-        let pubkey_bytes = [
-            0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x69, 0x24, 0xef, 0xb5,
-            0x22, 0xfe, 0x9a, 0x05, 0x1f, 0xb7, 0x01, 0x6d, 0x83, 0x6d, 0x35, 0x26, 0x78, 0xd9,
-            0x47, 0x81, 0xd5, 0xd9, 0x7c, 0xe4, 0x26, 0x9b, 0x28, 0x92, 0xd0, 0xb8, 0x99, 0xb1,
-            0x0d, 0x6b, 0x97, 0x8b, 0x5b, 0x1d, 0x17, 0xd0, 0x05, 0x4b, 0x1f, 0x0f, 0x4d, 0x0d,
-            0x0b, 0xb6, 0x3a, 0xa0, 0xbb, 0x1c, 0x8e, 0x9a,
-        ];
-
-        let pubkey = Secp256K1PublicKey::try_from(&pubkey_bytes[..]).unwrap();
+        let pubkey = generator_point();
         let address = derive_bitcoin_p2wpkh_from_pubkey(&pubkey);
 
         // P2WPKH addresses start with bc1q and are 42 characters
@@ -225,21 +213,13 @@ mod tests {
 
     #[test]
     fn test_derive_all_addresses() {
-        let pubkey_bytes = [
-            0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x69, 0x24, 0xef, 0xb5,
-            0x22, 0xfe, 0x9a, 0x05, 0x1f, 0xb7, 0x01, 0x6d, 0x83, 0x6d, 0x35, 0x26, 0x78, 0xd9,
-            0x47, 0x81, 0xd5, 0xd9, 0x7c, 0xe4, 0x26, 0x9b, 0x28, 0x92, 0xd0, 0xb8, 0x99, 0xb1,
-            0x0d, 0x6b, 0x97, 0x8b, 0x5b, 0x1d, 0x17, 0xd0, 0x05, 0x4b, 0x1f, 0x0f, 0x4d, 0x0d,
-            0x0b, 0xb6, 0x3a, 0xa0, 0xbb, 0x1c, 0x8e, 0x9a,
-        ];
-
-        let pubkey = Secp256K1PublicKey::try_from(&pubkey_bytes[..]).unwrap();
+        let pubkey = generator_point();
         let addresses = derive_all_bitcoin_addresses(&pubkey);
 
         assert_eq!(addresses.len(), 4);
-        assert!(addresses[0].starts_with('1')); // P2PKH
+        assert_eq!(addresses[0], COMPRESSED_P2PKH);
         assert!(addresses[1].starts_with("bc1q")); // P2WPKH
         assert_eq!(addresses[2], addresses[0].to_lowercase()); // Legacy alias
-        assert_eq!(addresses[3], "1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm");
+        assert_eq!(addresses[3], UNCOMPRESSED_P2PKH);
     }
 }
