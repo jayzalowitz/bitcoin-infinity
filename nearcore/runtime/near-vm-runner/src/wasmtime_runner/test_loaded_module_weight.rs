@@ -4,9 +4,7 @@
 
 use super::WasmtimeVM;
 use super::load::loaded_module_weight;
-use crate::logic::errors::FunctionCallError;
 use crate::prepare::prepare_contract;
-use assert_matches::assert_matches;
 use near_parameters::RuntimeConfigStore;
 use near_parameters::vm::VMKind;
 use near_primitives_core::version::PROTOCOL_VERSION;
@@ -253,13 +251,7 @@ fn loaded_module_weight_covers_the_retained_heap() {
         let before = LIVE_BYTES.with(Cell::get);
         let loaded = vm.load_module(&serialized).unwrap();
         let retained = LIVE_BYTES.with(Cell::get) - before;
-        if name == "Globals" {
-            // A module at the global limit does not fit the pooling allocator, so it is cached as
-            // a loading error rather than as a loaded module.
-            assert_matches!(loaded.err(), Some(FunctionCallError::LoadingError { .. }));
-            continue;
-        }
-        loaded.unwrap();
+        loaded.unwrap_or_else(|err| panic!("{name}: failed to load: {err:?}"));
         let heap_weight = loaded_module_weight(&serialized) as i64 - serialized.len() as i64;
         assert!(
             retained <= heap_weight,

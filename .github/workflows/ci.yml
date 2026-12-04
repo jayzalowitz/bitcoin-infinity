@@ -62,6 +62,11 @@ jobs:
             ~/.cargo/git
             nearcore/target
           key: ${{ steps.node-cache.outputs.cache-primary-key }}
+      - name: Validate stock and funded genesis with the migrated node
+        working-directory: .
+        env:
+          NEARD_BIN: ${{ github.workspace }}/nearcore/target/debug/neard
+        run: cargo +stable test --locked -p bitinfinity-tools --test patoshi_genesis -- --ignored --exact migrated_node_validates_stock_and_funded_genesis
       - name: Exercise finalized post-quantum transactions on a fresh node
         working-directory: .
         run: |
@@ -119,13 +124,15 @@ jobs:
             ~/.cargo/git
             nearcore/target
           key: ${{ steps.vm-cache.outputs.cache-primary-key }}
-      - name: Test crypto and VM compatibility
+      - name: Test VM compatibility
         run: |
-          cargo test --locked -p near-crypto --lib
           cargo test --locked -p near-vm-runner --features test_features --lib -- \
             p256_verify contract_key_decoding_respects_each_protocol_gate runtime_errors::test_trap tests::cache::test_wasmtime_ \
             wasmtime_runner::trap_classification::tests::test_all_wasmtime_traps_classified \
             wasmtime_runner::test_loaded_module_weight::loaded_module_weight_covers_the_retained_heap
+      - name: Test crypto compatibility
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p near-crypto --lib
 
   # ─────────────────────────────────────────────
   # Build all three binaries in release mode

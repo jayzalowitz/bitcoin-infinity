@@ -71,9 +71,10 @@ const GUEST_PAGE_SIZE: usize = 1 << 16;
 /// Guest stack metering is performed by the contract instrumentation.
 const WASM_STACK_LIMIT: usize = 1 << 30;
 
-/// The maximum size, in bytes, of a core instance's `VMContext` runtime
-/// metadata slot that the pooling allocator reserves per instance.
-const MAX_CORE_INSTANCE_SIZE: usize = 1 << 20;
+/// Wasmtime 48 adds a pointer and a u32 length to VMContext for each runtime
+/// data segment. Allow the previous 1 MiB plus 12 bytes for each of the
+/// 100,000 segments allowed by the parser, rounded up to a 256 KiB boundary.
+const MAX_CORE_INSTANCE_SIZE: usize = 2304 * 1024;
 
 #[derive(Hash, PartialEq, Eq)]
 struct VMKey {

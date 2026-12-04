@@ -92,6 +92,65 @@ fn genesis_domain(genesis: &Value) -> [u8; 32] {
 }
 
 #[test]
+#[ignore = "requires the migrated neard executable in NEARD_BIN"]
+fn migrated_node_validates_stock_and_funded_genesis() {
+    let neard = std::env::var_os("NEARD_BIN").expect("set NEARD_BIN to the migrated neard binary");
+    let temp = TestDir::new();
+    let home = temp.0.join("node");
+    let node = |args: &[&str]| {
+        Command::new(&neard)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_success(&node(&[
+        "init",
+        "--chain-id",
+        "bitinfinity-genesis-check",
+        "--account-id",
+        "validator.bitinfinity",
+    ]));
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../genesis-testnet");
+    fs::copy(fixture.join("config.json"), home.join("config.json")).unwrap();
+    let active = home.join("genesis.json");
+    fs::copy(fixture.join("genesis.json"), &active).unwrap();
+    let stock: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+    assert_eq!(stock["protocol_version"], 88);
+    assert_success(&node(&["validate-config"]));
+
+    let hash = PubkeyHash::from_byte_array([0x22; 20]);
+    let address = Address::p2pkh(hash, Network::Bitcoin);
+    let snapshot = temp.0.join("utxos.dat");
+    write_utxos(&snapshot, &[(0, hash.as_byte_array(), 7)]);
+    let csv = temp.0.join("patoshi.csv");
+    fs::write(&csv, format!("address\n{address}\n")).unwrap();
+    let output = temp.0.join("funded");
+    assert_success(&generate(
+        &output,
+        &[
+            "--utxo-snapshot",
+            snapshot.to_str().unwrap(),
+            "--patoshi-csv",
+            csv.to_str().unwrap(),
+        ],
+    ));
+    fs::copy(output.join("genesis.json"), &active).unwrap();
+    let mut funded: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+    assert_eq!(funded["protocol_version"], 89);
+    assert_ne!(genesis_domain(&funded), [0; 32]);
+    assert_success(&node(&["validate-config"]));
+
+    funded["total_supply"] = Value::String("0".into());
+    fs::write(&active, serde_json::to_vec(&funded).unwrap()).unwrap();
+    assert!(
+        !node(&["validate-config"]).status.success(),
+        "invalid supply passed full validation"
+    );
+}
+
+#[test]
 fn locks_original_snapshot_accounts_with_exact_v2_records_and_no_keys() {
     let temp = TestDir::new();
     let snapshot = temp.0.join("utxos.dat");
