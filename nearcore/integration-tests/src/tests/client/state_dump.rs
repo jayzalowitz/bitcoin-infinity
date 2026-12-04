@@ -1,5 +1,7 @@
+use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
+use crate::env::test_env::TestEnv;
 use assert_matches::assert_matches;
-
+use near_async::futures::TokioRuntimeFutureSpawner;
 use near_async::time::{Clock, Duration};
 use near_chain::near_chain_primitives::error::QueryError;
 use near_chain::{ChainGenesis, ChainStoreAccess, Provenance};
@@ -12,7 +14,7 @@ use near_o11y::testonly::init_test_logger;
 use near_primitives::block::Tip;
 use near_primitives::shard_layout::ShardUId;
 use near_primitives::state::FlatStateValue;
-use near_primitives::state_part::{PartId, StatePart};
+use near_primitives::state_part::{StatePart, StatePartId};
 use near_primitives::transaction::SignedTransaction;
 use near_primitives::types::{Balance, BlockHeight, ShardId};
 use near_primitives::validator_signer::{EmptyValidatorSigner, InMemoryValidatorSigner};
@@ -21,10 +23,6 @@ use near_store::Store;
 use near_store::adapter::{StoreAdapter, StoreUpdateAdapter};
 use nearcore::state_sync::StateSyncDumper;
 use std::sync::Arc;
-
-use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
-use crate::env::test_env::TestEnv;
-use near_async::futures::TokioRuntimeFutureSpawner;
 
 #[test]
 /// Produce several blocks, wait for the state dump thread to notice and
@@ -76,7 +74,7 @@ fn slow_test_state_dump() {
         validator,
         future_spawner: Arc::new(TokioRuntimeFutureSpawner(tokio_runtime)),
     };
-    state_sync_dumper.start().unwrap();
+    state_sync_dumper.start();
 
     const MAX_HEIGHT: BlockHeight = 37;
     for i in 1..=MAX_HEIGHT {
@@ -96,13 +94,13 @@ fn slow_test_state_dump() {
 
         for shard_id in shard_ids {
             let num_parts = 1;
-            for part_id in 0..num_parts {
+            for part_idx in 0..num_parts {
                 let path = root_dir.path().join(external_storage_location(
                     "unittest",
                     &epoch_id,
                     epoch_height,
                     shard_id,
-                    &StateFileType::StatePart { part_id, num_parts },
+                    &StateFileType::StatePart { part_idx, num_parts },
                 ));
                 if std::fs::read(&path).is_err() {
                     tracing::info!(?path, "missing");
@@ -186,7 +184,7 @@ fn run_state_sync_with_dumped_parts(
         validator,
         future_spawner: Arc::new(TokioRuntimeFutureSpawner(tokio_runtime)),
     };
-    state_sync_dumper.start().unwrap();
+    state_sync_dumper.start();
 
     let account_creation_at_height = (account_creation_at_epoch_height - 1) * epoch_length + 2;
 
@@ -277,13 +275,13 @@ fn run_state_sync_with_dumped_parts(
         assert_ne!(shard_ids.len(), 0);
 
         for shard_id in shard_ids {
-            for part_id in 0..num_parts {
+            for part_idx in 0..num_parts {
                 let path = root_dir.path().join(external_storage_location(
                     &config.chain_id,
                     &epoch_id,
                     epoch_height,
                     shard_id,
-                    &StateFileType::StatePart { part_id, num_parts },
+                    &StateFileType::StatePart { part_idx, num_parts },
                 ));
                 if std::fs::read(&path).is_err() {
                     tracing::info!(?path, "dumping node: missing");
@@ -322,18 +320,17 @@ fn run_state_sync_with_dumped_parts(
     );
     store_update.commit();
     let shard_id = ShardId::new(0);
-    let protocol_version = epoch_manager.get_epoch_protocol_version(&epoch_id).unwrap();
-    for part_id in 0..num_parts {
+    for part_idx in 0..num_parts {
         let path = root_dir.path().join(external_storage_location(
             &config.chain_id,
             &epoch_id,
             epoch_height,
             shard_id,
-            &StateFileType::StatePart { part_id, num_parts },
+            &StateFileType::StatePart { part_idx, num_parts },
         ));
         let bytes = std::fs::read(&path).expect("Part file not found. It should exist");
-        let part = StatePart::from_bytes(bytes, protocol_version).unwrap();
-        let part_id = PartId::new(part_id, num_parts);
+        let part = StatePart::from_bytes(bytes).unwrap();
+        let part_id = StatePartId::new(part_idx, num_parts);
         runtime_client_1
             .apply_state_part(shard_id, &state_root, part_id, &part, &epoch_id)
             .unwrap();

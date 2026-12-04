@@ -21,7 +21,7 @@ log = { workspace = true }
 env_logger = { workspace = true }
 tokio = { workspace = true }
 rand = "0.8"
-chrono = "0.4"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 base64 = "0.22"
 borsh = { version = "1.5", features = ["derive"] }
 

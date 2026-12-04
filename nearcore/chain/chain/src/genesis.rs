@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::types::RuntimeAdapter;
 use crate::{Chain, ChainGenesis, ChainStore, ChainStoreAccess, ChainStoreUpdate};
 use itertools::Itertools;
@@ -24,6 +22,7 @@ use near_store::adapter::StoreUpdateAdapter;
 use near_store::{Store, get_genesis_state_roots};
 use near_vm_runner::logic::ProtocolVersion;
 use node_runtime::bootstrap_congestion_info;
+use std::sync::Arc;
 
 impl Chain {
     /// Builds genesis block and chunks from the current configuration obtained through the arguments.
@@ -147,8 +146,11 @@ impl Chain {
         store_update.save_head(&block_head)?;
         store_update.save_final_head(&header_head)?;
         if ProtocolFeature::Spice.enabled(genesis_protocol_version) {
-            store_update.save_spice_execution_head(block_head.clone())?;
-            store_update.save_spice_final_execution_head(&block_head)?;
+            let mut spice_update = store_update.store().store_update();
+            let mut adapter = spice_update.chain_store_update();
+            adapter.set_spice_execution_head(&block_head)?;
+            adapter.set_spice_final_execution_head(&block_head);
+            store_update.merge(spice_update);
         }
 
         // Set the root block of flat state to be the genesis block. Later, when we
@@ -163,7 +165,7 @@ impl Chain {
                 shard_uid,
                 genesis.hash(),
                 genesis.header().height(),
-            )
+            );
         }
         store_update.merge(tmp_store_update);
         store_update.commit()?;
@@ -358,9 +360,8 @@ fn get_genesis_congestion_info(
 
 #[cfg(test)]
 mod test {
-    use std::path::Path;
-    use std::str::FromStr;
-
+    use crate::runtime::NightshadeRuntime;
+    use crate::{Chain, ChainGenesis};
     use near_async::time::FakeClock;
     use near_chain_configs::test_genesis::{TestEpochConfigBuilder, TestGenesisBuilder};
     use near_epoch_manager::EpochManager;
@@ -369,9 +370,8 @@ mod test {
     use near_primitives::version::PROD_GENESIS_PROTOCOL_VERSION;
     use near_store::test_utils::create_test_store;
     use num_rational::Rational32;
-
-    use crate::runtime::NightshadeRuntime;
-    use crate::{Chain, ChainGenesis};
+    use std::path::Path;
+    use std::str::FromStr;
 
     #[test]
     fn test_prod_genesis_protocol_version_block_consistency() {
@@ -414,6 +414,6 @@ mod test {
 
         // In case this test fails, please make sure the changes do not change the structure of the genesis block.
         let hash = genesis_block.hash().to_string();
-        assert_eq!(hash, "93CRibQrTXr4eGB1zBCdVqrCNS3jFwwmx8oQ6wFxsx5j");
+        assert_eq!(hash, "3j2i6euhGGm8UG7avGhDnxiDftD2HW42kyTa14jbuKtQ");
     }
 }

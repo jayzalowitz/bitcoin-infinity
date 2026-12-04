@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+bitinfinity-pq = { path = "../bitinfinity-pq" }
+borsh = "1.5"
+zeroize = "1"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -44,7 +47,7 @@ thiserror = "1.0"
 near-account-id = { path = "../near-account-id" }
 
 # Time
-chrono = "0.4"
+jiff = "0.2"
 
 [[bin]]
 name = "bitinfinity-btcrpc"

@@ -1,11 +1,11 @@
-use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use anyhow::Context;
 use futures::TryStreamExt;
 use near_chain_configs::ExternalStorageLocation;
-use object_store::{ObjectStore, PutPayload};
+use object_store::path::Path as ObjectStorePath;
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Live connection/handle to an external storage backend.
@@ -17,9 +17,9 @@ pub enum ExternalConnection {
     S3 { bucket: Arc<s3::Bucket> },
     /// Local filesystem root directory.
     Filesystem { root_dir: PathBuf },
-    /// GCS client (upload/list via SDK, anonymous downloads via HTTP).
+    /// GCS client (SDK for signed calls, plain HTTP for anonymous downloads).
     GCS {
-        // May be used for uploading and listing state parts. Requires valid credentials
+        // Uploads, listing, and signed downloads. Requires valid credentials
         // to be specified through env variable.
         gcs_client: Arc<object_store::gcp::GoogleCloudStorage>,
         // May be used for anonymously downloading state parts.
@@ -39,6 +39,15 @@ pub struct S3AccessConfig {
 }
 
 impl ExternalConnection {
+    /// Human-readable backend name for logging.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::S3 { .. } => "S3",
+            Self::Filesystem { .. } => "Filesystem",
+            Self::GCS { .. } => "GCS",
+        }
+    }
+
     /// Create a connection for the given storage location.
     /// For S3, `s3_access_config` is required; `credentials_file` is used only for RW.
     /// For GCS, `credentials_file` (if provided) overrides SERVICE_ACCOUNT.
@@ -65,7 +74,7 @@ impl ExternalConnection {
                         );
                     }
                 }
-                ExternalConnection::S3 { bucket: Arc::new(bucket.unwrap()) }
+                ExternalConnection::S3 { bucket: Arc::from(bucket.unwrap()) }
             }
             ExternalStorageLocation::Filesystem { root_dir } => {
                 ExternalConnection::Filesystem { root_dir: root_dir.clone() }
@@ -96,7 +105,8 @@ impl ExternalConnection {
         }
     }
 
-    /// Download an object at `path` as bytes.
+    /// Download an object at `path` as bytes. GCS reads go out with no credentials,
+    /// so a GCS bucket must grant anonymous read for this to succeed.
     pub async fn get(&self, path: &str) -> Result<Vec<u8>, anyhow::Error> {
         match self {
             ExternalConnection::S3 { bucket } => {
@@ -115,8 +125,7 @@ impl ExternalConnection {
                 Ok(data)
             }
             ExternalConnection::GCS { reqwest_client, bucket, .. } => {
-                // Download should be handled anonymously, therefore we are not using cloud-storage crate.
-                // TODO(cloud_archival) Consider the case of cloud archival
+                // A bare HTTP client, so the request goes out with no credentials.
                 let url = format!(
                     "https://storage.googleapis.com/storage/v1/b/{}/o/{}?alt=media",
                     percent_encoding::percent_encode(bucket.as_bytes(), GCS_ENCODE_SET),
@@ -133,6 +142,23 @@ impl ExternalConnection {
                 }
             }
         }
+    }
+
+    /// Download an object at `path` as bytes, signing GCS reads with the connection's
+    /// credentials. A bucket with `public_access_prevention` enforced requires them.
+    ///
+    /// S3 and filesystem reads already carry whatever access the connection was built with,
+    /// so they take the same path as [`Self::get`].
+    pub async fn get_authenticated(&self, path: &str) -> Result<Vec<u8>, anyhow::Error> {
+        let ExternalConnection::GCS { gcs_client, .. } = self else {
+            return self.get(path).await;
+        };
+        let parsed_path = ObjectStorePath::parse(path)
+            .with_context(|| format!("{path} isn't a valid path for GCP"))?;
+        tracing::debug!(target: "external", ?parsed_path, "reading from GCS with credentials");
+        let response = gcs_client.get(&parsed_path).await?;
+        let bytes = response.bytes().await?.to_vec();
+        Ok(bytes)
     }
 
     /// Upload/overwrite an object at `path` with `value`.
@@ -230,7 +256,7 @@ pub fn create_s3_bucket_readonly(
     bucket: &str,
     region: &str,
     timeout: Duration,
-) -> Result<s3::Bucket, anyhow::Error> {
+) -> Result<Box<s3::Bucket>, anyhow::Error> {
     let creds = s3::creds::Credentials::anonymous()?;
     create_s3_bucket(bucket, region, timeout, creds)
 }
@@ -248,7 +274,7 @@ pub fn create_s3_bucket_read_write(
     region: &str,
     timeout: Duration,
     credentials_file: Option<PathBuf>,
-) -> Result<s3::Bucket, anyhow::Error> {
+) -> Result<Box<s3::Bucket>, anyhow::Error> {
     let creds = match credentials_file {
         Some(credentials_file) => {
             let mut file = std::fs::File::open(credentials_file)?;
@@ -274,7 +300,7 @@ fn create_s3_bucket(
     region: &str,
     timeout: Duration,
     creds: s3::creds::Credentials,
-) -> Result<s3::Bucket, anyhow::Error> {
+) -> Result<Box<s3::Bucket>, anyhow::Error> {
     let mut bucket = s3::Bucket::new(bucket, region.parse::<s3::Region>()?, creds)?;
     // Ensure requests finish in finite amount of time.
     bucket.set_request_timeout(Some(timeout));

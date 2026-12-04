@@ -13,13 +13,14 @@ pub struct Version {
 }
 
 use crate::upgrade_schedule::ProtocolUpgradeVotingSchedule;
-
 /// near_primitives_core re-exports
 pub use near_primitives_core::types::ProtocolVersion;
 pub use near_primitives_core::version::MIN_SUPPORTED_PROTOCOL_VERSION;
 pub use near_primitives_core::version::PROD_GENESIS_PROTOCOL_VERSION;
 pub use near_primitives_core::version::PROTOCOL_VERSION;
 pub use near_primitives_core::version::ProtocolFeature;
+pub use near_primitives_core::version::assert_supported_protocol_version;
+pub use near_primitives_core::version::clamp_to_supported_protocol_version;
 
 /// Minimum gas price proposed in NEP 92 and the associated protocol version
 pub const MIN_GAS_PRICE_NEP_92: Balance = Balance::from_yoctonear(1_000_000_000);
@@ -56,11 +57,29 @@ pub fn get_protocol_upgrade_schedule(chain_id: &str) -> ProtocolUpgradeVotingSch
     // let schedule = vec![(v1_datetime, v1_protocol_version), (v2_datetime, v2_protocol_version)];
     let schedule = match chain_id {
         MAINNET => {
-            let schedule = vec![];
+            let v1_protocol_version = 87;
+            // Wednesday November 4th 00:00 UTC
+            let v1_datetime =
+                ProtocolUpgradeVotingSchedule::parse_datetime("2026-11-04 00:00:00").unwrap();
+            let v2_protocol_version = 88;
+            // Friday November 6th 00:00 UTC
+            let v2_datetime =
+                ProtocolUpgradeVotingSchedule::parse_datetime("2026-11-06 00:00:00").unwrap();
+            let schedule =
+                vec![(v1_datetime, v1_protocol_version), (v2_datetime, v2_protocol_version)];
             schedule
         }
         TESTNET => {
-            let schedule = vec![];
+            let v1_protocol_version = 87;
+            // Wednesday September 23rd 00:00 UTC
+            let v1_datetime =
+                ProtocolUpgradeVotingSchedule::parse_datetime("2026-09-23 00:00:00").unwrap();
+            // Wednesday October 21st 00:00 UTC
+            let v2_protocol_version = 88;
+            let v2_datetime =
+                ProtocolUpgradeVotingSchedule::parse_datetime("2026-10-21 00:00:00").unwrap();
+            let schedule =
+                vec![(v1_datetime, v1_protocol_version), (v2_datetime, v2_protocol_version)];
             schedule
         }
         _ => {

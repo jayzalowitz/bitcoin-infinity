@@ -1,21 +1,10 @@
 #![doc = include_str!("../README.md")]
 
-use std::convert::AsRef;
-use std::sync::Arc;
-use std::time::Duration;
-
 use axum::Router;
 use axum::extract::{Json, State};
 use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method};
-use axum::routing::post;
-use strum::IntoEnumIterator;
-use tower_http::cors::CorsLayer;
-use tower_http::limit::RequestBodyLimitLayer;
-use tower_http::trace::TraceLayer;
-use utoipa::OpenApi;
-use utoipa_swagger_ui::SwaggerUi;
-
+use axum::routing::{get, post};
 pub use config::RosettaRpcConfig;
 use near_async::futures::{FutureSpawner, FutureSpawnerExt};
 use near_async::messaging::CanSendAsync;
@@ -26,10 +15,20 @@ use near_client::client_actor::ClientActor;
 use near_client::{RpcHandlerActor, ViewClientActor};
 use near_o11y::span_wrapped_msg::SpanWrappedMessageExt;
 use near_primitives::{borsh::BorshDeserialize, types::Balance};
+use std::convert::AsRef;
+use std::sync::Arc;
+use std::time::Duration;
+use strum::IntoEnumIterator;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 mod adapters;
 mod config;
 mod errors;
+mod gas_key_utils;
 mod models;
 pub mod test;
 mod types;
@@ -435,13 +434,21 @@ async fn account_balance(
         };
 
     let account_balances =
-        crate::utils::RosettaAccountBalances::from_account(account_info, &runtime_config);
+        crate::utils::RosettaAccountBalances::from_account(&account_info, &runtime_config);
 
     let balance = if let Some(sub_account) = &account_identifier.sub_account {
         match sub_account.address {
             crate::models::SubAccount::Locked => account_balances.locked,
             crate::models::SubAccount::LiquidBalanceForStorage => {
                 account_balances.liquid_for_storage
+            }
+            crate::models::SubAccount::GasKey => {
+                crate::gas_key_utils::query_gas_key_balance(
+                    near_primitives::types::BlockId::Hash(block_hash).into(),
+                    account_identifier.address.clone().into(),
+                    &state.view_client_addr,
+                )
+                .await?
             }
         }
     } else {
@@ -767,7 +774,7 @@ async fn construction_payloads(
         unsigned_transaction: unsigned_transaction.into(),
         payloads: vec![models::SigningPayload {
             account_identifier: signer_account_id.into(),
-            signature_type: Some(signer_public_access_key.key_type().into()),
+            signature_type: Some(signer_public_access_key.key_type().try_into()?),
             hex_bytes: transaction_hash.as_ref().to_vec().into(),
         }],
     }))
@@ -1024,6 +1031,7 @@ async fn construction_submit(
             models::TransactionIdentifierResponse,
             models::TransactionMetadata,
             models::TransactionType,
+            models::ExecutionStatus,
             models::Version,
         )
     ),
@@ -1061,7 +1069,7 @@ fn get_cors(cors_allowed_origins: &[String]) -> CorsLayer {
     }
     cors.allow_methods([Method::GET, Method::POST])
         .allow_headers([AUTHORIZATION, ACCEPT, CONTENT_TYPE])
-        .max_age(Duration::from_secs(3600))
+        .max_age(Duration::from_hours(1))
 }
 
 pub fn start_rosetta_rpc(
@@ -1080,6 +1088,8 @@ pub fn start_rosetta_rpc(
     let app_state =
         RosettaAppState { genesis, client_addr, view_client_addr, tx_handler_addr, currencies };
 
+    const OPENAPI_PATH: &str = "/api/openapi.json";
+    let openapi = Arc::new(RosettaOpenApi::openapi());
     let app = Router::new()
         .route("/network/list", post(network_list))
         .route("/network/status", post(network_status))
@@ -1097,7 +1107,8 @@ pub fn start_rosetta_rpc(
         .route("/construction/parse", post(construction_parse))
         .route("/construction/hash", post(construction_hash))
         .route("/construction/submit", post(construction_submit))
-        .merge(SwaggerUi::new("/swagger-ui").url("/api/openapi.json", RosettaOpenApi::openapi()))
+        .route(OPENAPI_PATH, get(move || async { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::new([OPENAPI_PATH])))
         .with_state(app_state)
         .layer(get_cors(&cors_allowed_origins))
         .layer(RequestBodyLimitLayer::new(limits.input_payload_max_size))

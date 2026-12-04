@@ -1,36 +1,17 @@
 # Bitcoin Infinity
 
-**Bitcoin Infinity** is a Layer 1 blockchain that combines Bitcoin's address space and 21M token supply with NEAR Protocol's execution engine — smart contracts, sharding, and sub-second finality.
+Bitcoin Infinity uses nearcore’s proof-of-stake runtime to execute transfers and WebAssembly contracts on its own ledger. A Bitcoin snapshot can supply the initial BIT allocations. A holder of a supported Bitcoin key can authorize a transaction for the corresponding address on Bitcoin Infinity.
 
-Your existing Bitcoin private key is your Bitcoin Infinity private key. No migration. No claiming. No new wallet software required.
+The checked-in testnet configuration uses one validator and one shard. Public network deployment, validator distribution, and measured finality depend on the particular network. [Documentation](https://jayzalowitz.github.io/bitcoin-infinity/) · [Quick start](QUICKSTART.md) · [Architecture](docs/architecture-overview.md)
 
-**[Documentation Site](https://jayzalowitz.github.io/near-bit/)** · [Quick Start](QUICKSTART.md) · [Architecture](docs/architecture-overview.md)
-
-```
-Bitcoin address:  1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa
-Bitcoin Infinity: same address, same key, now with smart contracts
-```
-
-## What's different
-
-| | Bitcoin | Bitcoin Infinity |
-|--|---------|-----------------|
-| Addresses | Bitcoin (P2PKH, P2WPKH, P2TR) | Same |
-| Keys | secp256k1 | Same |
-| Supply | 21,000,000 BTC | 21,000,000 BIT |
-| Smallest unit | 1 satoshi | 1 finney (10⁻⁸ satoshi) |
-| Consensus | Proof of Work | Proof of Stake (NEAR BFT) |
-| Finality | ~60 min | ~1 second |
-| Throughput | ~7 TPS | ~858 avg / ~1,036 peak TPS observed (single-shard 60s pilot at 1k target; scales with shards) |
-| Smart contracts | No | Yes (NEAR VM, Rust/JS) |
-| Satoshi's coins | Spendable | Staking-only, floor-enforced |
+[Hybrid RPC TLS](docs/rpc-integration-playbook.md#remote-rpc-over-hybrid-tls-13) · [Post-quantum accounts](docs/wallet-operations-guide.md#post-quantum-bitcoin-address-accounts) · [Validator rotation](docs/validator-operations-runbook.md#protocol-90-post-quantum-rotation)
 
 ## Repository structure
 
 ```
-bitinfinity-btcrpc/     Bitcoin Core-compatible JSON-RPC proxy (204 methods)
-bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi detector
-bitinfinity-neard/      Custom nearcore binary with Bitcoin Infinity genesis
+bitinfinity-btcrpc/     Bitcoin Core-style JSON-RPC adapter
+bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi address CSV importer
+bitinfinity-neard/      CLI wrapper for the forked neard binary
 near-account-id/        Forked near-account-id: accepts Bitcoin addresses as account IDs
 nearcore/               Forked nearcore: secp256k1 signature verification, BTC accounts
 docs/                   GitHub Pages site
@@ -47,7 +28,7 @@ See [QUICKSTART.md](QUICKSTART.md) for step-by-step instructions to:
 
 ## Connect your Bitcoin wallet
 
-Bitcoin Infinity exposes a Bitcoin Core-compatible RPC endpoint. Any wallet that supports a custom Bitcoin Core RPC server works out of the box.
+The RPC adapter supports selected Bitcoin Core wallet calls. Check the methods your wallet uses against the [RPC compatibility matrix](docs/rpc-compatibility-matrix.md).
 
 ```bash
 # Start the RPC proxy (needs a running nearcore node)
@@ -170,7 +151,7 @@ bash -n scripts/benchmark/run_tps_profiles.sh
 ./scripts/launch/check_issue1_core_goals.sh
 
 # Genesis determinism verification (launch gate #9)
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 
 # Direct genesis supply reconciliation (launch gate #10 evidence primitive)
 cargo run -q -p bitinfinity-tools -- verify-genesis --genesis /path/to/genesis.json --json-out /tmp/genesis-verify.json
@@ -248,7 +229,7 @@ cargo +nightly fuzz run fuzz_tx_hex -- -runs=100
 cargo +nightly fuzz run fuzz_tx_translator -- -runs=100
 ```
 
-CI runs short fuzz smoke in `.github/workflows/ci.yml` and scheduled matrix fuzz in `.github/workflows/nightly-fuzz.yml`.
+CI runs short fuzz smoke tests. The repository also defines a scheduled fuzz workflow in `.github/workflows/nightly-fuzz.yml`.
 CI also runs a benchmark-runner dry-run smoke check in `.github/workflows/ci.yml`.
 
 ## TPS Benchmarking
@@ -271,33 +252,15 @@ See `docs/benchmark-methodology.md` for required publication format and reportin
 The runner exits non-zero if any profile exits non-zero; add `--allow-nonzero-run-status` for exploratory runs that should keep diagnostics but not fail the command.
 The runner uses controller-enabled schedules by default and records both raw `run_status` and normalized `effective_run_status` for benchmark pass/fail accounting.
 
-Latest measured pilot results (February 20, 2026):
-- Single-shard baseline pilot (`target 1000 TPS`, `60s`): `avg 857.586 TPS`, `peak 1035.614 TPS`, `final_success_metric 58856`, `final_failed_metric 0`
-- Native-TPS multi-profile pilot (`duration 20s each`):
-  - baseline (`1000 TPS` target): `avg 620.265`, `peak 886.428`
-  - stress (`10000 TPS` target): `avg 6143.507`, `peak 8844.634`
-  - peak (`50000 TPS` target): `avg 8935.701`, `peak 12648.842`
-- Pre-mitigation 60s high-load pilots (historical, self-stop path):
-  - stress (`10000 TPS` target): `avg 8551.340`, `peak 10328.730`, `run_status 139`, `signal_11_from_log 1`
-  - peak (`50000 TPS` target): `avg 12353.138`, `peak 14985.768`, `run_status 139`, `signal_11_from_log 1`
-- Post-mitigation 60s high-load pilots (controller-mode + external graceful stop):
-  - stress (`10000 TPS` target): `avg 8331.414`, `peak 11059.288`, `run_status 143`, `effective_run_status 0`, `signal_11_from_log 0`
-  - peak (`50000 TPS` target): `avg 8798.048`, `peak 11576.004`, `run_status 143`, `effective_run_status 0`, `signal_11_from_log 0`
-- Raw artifacts:
-  - `artifacts/benchmarks/pilot-baseline-1000-20260220T180109Z/summary.json`
-  - `artifacts/benchmarks/pilot-all-native-tps-20260220T180236Z/summary.json`
-  - `artifacts/benchmarks/pilot-stress-10000-60s-20260220T181011Z/summary.json`
-  - `artifacts/benchmarks/pilot-peak-50000-60s-20260220T181137Z/summary.json`
-  - `artifacts/benchmarks/post-fix-stress60-20260220T183159Z/summary.json`
-  - `artifacts/benchmarks/post-fix2-peak60-20260220T183819Z/summary.json`
+On March 5, 2026, the single-shard, 20-second baseline targeted 1,000 TPS and reported 621.389 TPS mean and 889.315 TPS peak from the generator’s chunk-inclusion rate samples. The raw summary includes separate stress and peak profiles. [Benchmark results](docs/benchmark-artifacts/release-candidate-20260305T170837Z/summary.json)
 
 ## Key design decisions
 
 - **Bitcoin addresses as NEAR account IDs**: `near-account-id` accepts P2PKH, P2SH, P2WPKH, P2WSH, and P2TR addresses natively
-- **secp256k1 in nearcore**: transactions signed with Bitcoin keys are verified via pubkey recovery + address derivation before any action executes
-- **Patoshi balance floor**: locked Patoshi accounts are staking-only plus foundation-only transfers; the genesis balance is a permanent floor enforced in runtime
-- **21M hard cap**: `MAX_SUPPLY = 21_000_000 * 10^24 yoctoBIT`; remaining emission distributed as staking rewards on the Bitcoin halving schedule, time-based not block-count-based
-- **The finney**: 1 satoshi = 10⁸ finneys = 10¹⁶ yoctoBIT; named after Hal Finney
+- **Bitcoin-address authorization**. The first-use path can recover a secp256k1 public key and check the derived address. Protocol v90 adds hybrid authorization for enrolled accounts.
+- **Patoshi balance floor**. Genesis uses an optional CSV of heuristically attributed Bitcoin addresses to tag accounts. Each match keeps its original address and full snapshot allocation in BIT. The CSV supplies address labels only, and the fix applies to newly generated genesis files. Under the v89 design, the original owner signs an unlock request for a v2 lock. A separate funded wallet submits it and pays the fee. Unlock takes at least seven elapsed days, measured by consensus block timestamps. The epoch sweep credits the foundation account with available liquid BIT above the floor. See [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy).
+- **Supply and rewards**. Genesis totals the initial allocations. The epoch reward calculator uses supply, epoch duration, and the configured inflation rate. A lifetime cap of 21 million BIT is a design goal. [Supply calculation](docs/tokenomics-and-governance.md)
+- **The finney**. One finney is 10⁸ yoctoBIT. In the genesis conversion, one Bitcoin satoshi maps to 10⁸ finneys (10¹⁶ yoctoBIT).
 
 ## Security
 
@@ -306,13 +269,12 @@ Launch and disclosure process tracking is documented in `docs/launch-readiness-g
 
 ## Related issues
 
-- [#2 — Quantum Resistance](https://github.com/infinitoshi/near-bit/issues/2)
-- [#10 — Patoshi Balance Floor](https://github.com/infinitoshi/near-bit/issues/10)
-- [#11 — Launch Plan](https://github.com/infinitoshi/near-bit/issues/11)
-- [Issue #11 Execution Report](docs/issue-11-execution-report.md)
+- [#2 — Quantum Resistance](https://github.com/jayzalowitz/bitcoin-infinity/issues/2)
+- [#10 — Patoshi Balance Floor](https://github.com/jayzalowitz/bitcoin-infinity/issues/10)
+- [#11 — Launch Plan](https://github.com/jayzalowitz/bitcoin-infinity/issues/11)
+- [Historical Issue #11 Execution Report](docs/issue-11-execution-report.md)
 - [TPS Benchmark Methodology](docs/benchmark-methodology.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE) or each crate's `Cargo.toml`.
-The `nearcore/` subtree is Apache 2.0 per upstream NEAR Protocol.
+The root workspace declares MIT. The nearcore workspace declares MIT OR Apache-2.0. See the manifests for individual crates. [Root manifest](Cargo.toml) · [nearcore manifest](nearcore/Cargo.toml)

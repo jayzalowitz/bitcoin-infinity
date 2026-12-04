@@ -1,5 +1,11 @@
+// cspell:words cfgs
+// `xshell::cmd!` emits `cfg(trick_rust_analyzer_into_highlighting_interpolated_bits)`.
+#![allow(unexpected_cfgs)]
+
 use crate::{db::Db, import::ImportConfig};
 use nix::unistd::Uid;
+use serde::Deserialize;
+use std::path::PathBuf;
 use xshell::{Shell, cmd};
 
 /// Additional information required for estimation.
@@ -49,7 +55,6 @@ pub(crate) fn run_estimation(db: &Db, config: &EstimateConfig) -> anyhow::Result
     if let Some(external_repo) = &config.external_repo {
         sh.change_dir(external_repo);
     }
-    let git_root = cmd!(sh, "git rev-parse --show-toplevel").read()?;
 
     // Ensure full optimization
     let _env_guard_one = sh.push_env("CARGO_PROFILE_RELEASE_LTO", "fat");
@@ -58,12 +63,14 @@ pub(crate) fn run_estimation(db: &Db, config: &EstimateConfig) -> anyhow::Result
     // Build estimator
     let cargo_profile = config.mode.cargo_profile();
     cmd!(sh, "cargo build --profile {cargo_profile} -p runtime-params-estimator --features runtime-params-estimator/required").run()?;
-    // Find binary, some users have CARGO_TARGET_DIR pointing to a custom target directory
-    let estimator_binary = if let Ok(target_dir) = sh.var("CARGO_TARGET_DIR") {
-        format!("{target_dir}/{cargo_profile}/runtime-params-estimator")
-    } else {
-        format!("{git_root}/target/{cargo_profile}/runtime-params-estimator")
-    };
+    #[derive(Deserialize)]
+    struct CargoMetadata {
+        target_directory: PathBuf,
+    }
+    let metadata = cmd!(sh, "cargo metadata --format-version 1 --no-deps").read()?;
+    let metadata: CargoMetadata = serde_json::from_str(&metadata)?;
+    let estimator_binary =
+        metadata.target_directory.join(cargo_profile).join("runtime-params-estimator");
 
     // Actual estimations
     let output = cmd!(sh, "git rev-parse HEAD").output()?;

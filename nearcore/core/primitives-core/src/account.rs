@@ -26,19 +26,71 @@ pub enum AccountVersion {
     #[default]
     V1,
     V2,
+    V3,
+}
+
+/// Whether an account's state has been installed.
+///
+/// Only universal accounts can be uninitialized: they come into existence when
+/// a transfer funds a `0u` id whose state init has not been applied yet. A
+/// deterministic `0s` account waiting for its state init is an ordinary V1
+/// account with no contract, not this.
+#[derive(
+    PartialEq, Eq, Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, ProtocolSchema,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    #[default]
+    Initialized,
+    Uninitialized,
+}
+
+impl AccountState {
+    pub fn is_initialized(&self) -> bool {
+        match self {
+            Self::Initialized => true,
+            Self::Uninitialized => false,
+        }
+    }
+}
+
+/// Error returned when a change does not fit the account's [`AccountState`].
+///
+/// Unreachable on a healthy chain: an uninitialized account has no access keys,
+/// so no receipt can name one as its actor. Seeing this means corrupted state
+/// or a bug, not anything a user did.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum InvalidAccountState {
+    #[error("account state has not been installed yet")]
+    Uninitialized,
+    #[error("account state has already been installed")]
+    AlreadyInitialized,
 }
 
 /// Per account information stored in the state.
+///
+/// Two independent axes: whether the account's state has been installed, and,
+/// for an initialized account, the version of its storage layout.
 /// When introducing new version:
 /// - introduce new AccountV[NewVersion] struct
-/// - add new Account enum option V[NewVersion](AccountV[NewVersion])
+/// - add new InitializedAccount enum option V[NewVersion](AccountV[NewVersion])
 /// - add new BorshVersionedAccount enum option V[NewVersion](AccountV[NewVersion])
 /// - update SerdeAccount with newly added fields
 /// - update serde ser/deser to properly handle conversions
 #[derive(PartialEq, Eq, Debug, Clone, ProtocolSchema)]
 pub enum Account {
+    Uninitialized(UninitializedAccountV1),
+    Initialized(InitializedAccount),
+}
+
+/// An account with its state in place. It can hold a contract, access keys and
+/// contract data, and it can stake.
+#[derive(PartialEq, Eq, Debug, Clone, ProtocolSchema)]
+pub enum InitializedAccount {
     V1(AccountV1),
     V2(AccountV2),
+    V3(AccountV3),
 }
 
 // Original representation of the account.
@@ -112,11 +164,21 @@ impl AccountContract {
     }
 
     pub fn is_none(&self) -> bool {
-        matches!(self, Self::None)
+        match self {
+            Self::None => true,
+            Self::Local(_) | Self::Global(_) | Self::GlobalByAccount(_) => false,
+        }
+    }
+
+    pub fn is_some(&self) -> bool {
+        !self.is_none()
     }
 
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Local(_))
+        match self {
+            Self::Local(_) => true,
+            Self::None | Self::Global(_) | Self::GlobalByAccount(_) => false,
+        }
     }
 
     pub fn identifier_storage_usage(&self) -> u64 {
@@ -150,6 +212,44 @@ pub struct AccountV2 {
     contract: AccountContract,
 }
 
+#[derive(BorshSerialize, BorshDeserialize, PartialEq, Eq, Debug, Clone, ProtocolSchema)]
+pub struct AccountV3 {
+    account: AccountV2,
+    bitcoin_pq_key: CryptoHash,
+}
+
+/// A universal account funded before its state init was installed.
+///
+/// It carries a balance and a [`UninitializedAccountV1::bootstrap_nonce`], and
+/// no contract, access keys or data. Installing the state init is the only thing
+/// that can add any of those, and doing so moves the account out of this state,
+/// so everything else that writes to an account is unreachable while it stays
+/// uninitialized.
+#[derive(BorshSerialize, BorshDeserialize, PartialEq, Eq, Debug, Clone, ProtocolSchema)]
+pub struct UninitializedAccountV1 {
+    /// The total not locked tokens.
+    amount: Balance,
+    /// Storage used by the account record itself.
+    storage_usage: StorageUsage,
+    /// Nonce for the account's own transactions while it is uninitialized, used
+    /// by the self-signed state init, and what makes that transaction one-shot.
+    ///
+    /// It closes two different replays. Consuming it closes the first: a failed
+    /// init leaves the account uninitialized, so without it the same signed
+    /// bytes would stay admissible and anyone could resubmit them, burning the
+    /// conversion fee each time for as long as the transaction stayed inside its
+    /// validity window. Seeding it from the creation height closes the second: a
+    /// re-created account starts above every nonce its previous incarnation
+    /// could have signed for, so the old bytes cannot bootstrap it either.
+    ///
+    /// Seeded exactly as a newly created access key is:
+    /// `(creation_block_height - 1) * ACCESS_KEY_NONCE_RANGE_MULTIPLIER`.
+    ///
+    /// Dropped by [`Account::initialize`]: once the state init has installed
+    /// the access keys, each of them carries its own nonce.
+    bootstrap_nonce: Nonce,
+}
+
 impl Account {
     /// Max number of bytes an account can have in its state (excluding contract code)
     /// before it is infeasible to delete.
@@ -165,124 +265,226 @@ impl Account {
         contract: AccountContract,
         storage_usage: StorageUsage,
     ) -> Self {
-        match contract {
-            AccountContract::None => Self::V1(AccountV1 {
+        let account = match contract {
+            AccountContract::None => InitializedAccount::V1(AccountV1 {
                 amount,
                 locked,
                 code_hash: CryptoHash::default(),
                 storage_usage,
             }),
             AccountContract::Local(code_hash) => {
-                Self::V1(AccountV1 { amount, locked, code_hash, storage_usage })
+                InitializedAccount::V1(AccountV1 { amount, locked, code_hash, storage_usage })
             }
-            _ => Self::V2(AccountV2 { amount, locked, storage_usage, contract }),
+            AccountContract::Global(_) | AccountContract::GlobalByAccount(_) => {
+                InitializedAccount::V2(AccountV2 { amount, locked, storage_usage, contract })
+            }
+        };
+        Self::Initialized(account)
+    }
+
+    /// A universal account funded before its state init was installed. It stays
+    /// uninitialized, with no access keys, code or data, until
+    /// [`Self::initialize`] is called.
+    ///
+    /// `bootstrap_nonce` should be `initial_nonce_value(block_height)` of the
+    /// block creating the account; see [`UninitializedAccountV1::bootstrap_nonce`].
+    pub fn new_uninitialized(
+        amount: Balance,
+        storage_usage: StorageUsage,
+        bootstrap_nonce: Nonce,
+    ) -> Self {
+        Self::Uninitialized(UninitializedAccountV1 { amount, storage_usage, bootstrap_nonce })
+    }
+
+    /// The nonce for this account's own transactions while it has no access keys.
+    #[inline]
+    pub fn bootstrap_nonce(&self) -> Option<Nonce> {
+        match self {
+            Self::Uninitialized(account) => Some(account.bootstrap_nonce),
+            Self::Initialized(_) => None,
+        }
+    }
+
+    /// Record that a self-signed transaction consumed `nonce`.
+    ///
+    /// Only reached for an already authorized transaction, and `nonce` is not
+    /// the caller's to choose: `verify_and_charge_bootstrap_tx_ephemeral` admits
+    /// nothing but the account's own state init, at exactly the successor of the
+    /// current nonce.
+    pub fn set_bootstrap_nonce(&mut self, nonce: Nonce) -> Result<(), InvalidAccountState> {
+        let Self::Uninitialized(account) = self else {
+            return Err(InvalidAccountState::AlreadyInitialized);
+        };
+        account.bootstrap_nonce = nonce;
+        Ok(())
+    }
+
+    /// Whether the account's state has been installed.
+    ///
+    /// This is about the [`Account::Uninitialized`] representation, which only
+    /// universal accounts use. A deterministic `0s` account still waiting for
+    /// its state init is an ordinary V1 account with no contract, so this
+    /// returns `true` for it.
+    #[inline]
+    pub fn is_initialized(&self) -> bool {
+        match self {
+            Self::Initialized(_) => true,
+            Self::Uninitialized(_) => false,
+        }
+    }
+
+    /// Move an uninitialized account to the initialized state, keeping its
+    /// balance and storage usage. The caller then installs the state itself.
+    pub fn initialize(&mut self) -> Result<(), InvalidAccountState> {
+        let Self::Uninitialized(account) = self else {
+            return Err(InvalidAccountState::AlreadyInitialized);
+        };
+        *self = Self::Initialized(InitializedAccount::V1(AccountV1 {
+            amount: account.amount,
+            locked: Balance::ZERO,
+            code_hash: CryptoHash::default(),
+            storage_usage: account.storage_usage,
+        }));
+        Ok(())
+    }
+
+    /// Initialized or uninitialized, as an [`AccountState`] rather than the bool
+    /// [`Self::is_initialized`] returns. Exposed so views can report it: a
+    /// client cannot otherwise tell an uninitialized account from an ordinary
+    /// one, and has to, to know which transaction shape to send.
+    #[inline]
+    pub fn state(&self) -> AccountState {
+        match self {
+            Self::Uninitialized(_) => AccountState::Uninitialized,
+            Self::Initialized(_) => AccountState::Initialized,
         }
     }
 
     #[inline]
     pub fn amount(&self) -> Balance {
         match self {
-            Self::V1(account) => account.amount,
-            Self::V2(account) => account.amount,
+            Self::Uninitialized(account) => account.amount,
+            Self::Initialized(account) => account.amount(),
         }
     }
 
+    /// Always zero while uninitialized: nothing can stake on the account's
+    /// behalf before its state init is installed.
     #[inline]
     pub fn locked(&self) -> Balance {
         match self {
-            Self::V1(account) => account.locked,
-            Self::V2(account) => account.locked,
+            Self::Uninitialized(_) => Balance::ZERO,
+            Self::Initialized(account) => account.locked(),
         }
     }
 
     #[inline]
     pub fn contract(&self) -> Cow<'_, AccountContract> {
+        // NOTE: Returning `AccountContract::None` for uninitialized accounts is
+        // a conscious choice. It's almost always treated by the callers exactly
+        // the same way as an initialized account with no contract.
         match self {
-            Self::V1(account) => {
-                Cow::Owned(AccountContract::from_local_code_hash(account.code_hash))
-            }
-            Self::V2(account) => Cow::Borrowed(&account.contract),
+            Self::Uninitialized(_) => Cow::Owned(AccountContract::None),
+            Self::Initialized(account) => account.contract(),
         }
     }
 
     #[inline]
     pub fn storage_usage(&self) -> StorageUsage {
         match self {
-            Self::V1(account) => account.storage_usage,
-            Self::V2(account) => account.storage_usage,
+            Self::Uninitialized(account) => account.storage_usage,
+            Self::Initialized(account) => account.storage_usage(),
         }
     }
 
+    /// Layout version within the account's [`AccountState`].
     #[inline]
     pub fn version(&self) -> AccountVersion {
         match self {
-            Self::V1(_) => AccountVersion::V1,
-            Self::V2(_) => AccountVersion::V2,
+            Self::Uninitialized(_) => AccountVersion::V1,
+            Self::Initialized(account) => account.version(),
         }
     }
 
     #[inline]
     pub fn global_contract_hash(&self) -> Option<CryptoHash> {
         match self {
-            Self::V2(AccountV2 { contract: AccountContract::Global(hash), .. }) => Some(*hash),
-            Self::V1(_) | Self::V2(_) => None,
+            Self::Uninitialized(_) => None,
+            Self::Initialized(account) => account.global_contract_hash(),
         }
     }
 
     #[inline]
     pub fn global_contract_account_id(&self) -> Option<&AccountId> {
         match self {
-            Self::V2(AccountV2 { contract: AccountContract::GlobalByAccount(account), .. }) => {
-                Some(account)
-            }
-            Self::V1(_) | Self::V2(_) => None,
+            Self::Uninitialized(_) => None,
+            Self::Initialized(account) => account.global_contract_account_id(),
         }
     }
 
     #[inline]
     pub fn local_contract_hash(&self) -> Option<CryptoHash> {
         match self {
-            Self::V1(account) => {
-                AccountContract::from_local_code_hash(account.code_hash).local_code()
-            }
-            Self::V2(AccountV2 { contract: AccountContract::Local(hash), .. }) => Some(*hash),
-            Self::V2(AccountV2 { contract: AccountContract::None, .. })
-            | Self::V2(AccountV2 { contract: AccountContract::Global(_), .. })
-            | Self::V2(AccountV2 { contract: AccountContract::GlobalByAccount(_), .. }) => None,
+            Self::Uninitialized(_) => None,
+            Self::Initialized(account) => account.local_contract_hash(),
         }
+    }
+
+    pub fn bitcoin_pq_key(&self) -> Option<CryptoHash> {
+        match self {
+            Self::Initialized(InitializedAccount::V3(account)) => Some(account.bitcoin_pq_key),
+            _ => None,
+        }
+    }
+
+    /// Restores or replaces the commitment. The caller accounts for storage usage.
+    pub fn set_bitcoin_pq_key(
+        &mut self,
+        bitcoin_pq_key: CryptoHash,
+    ) -> Result<(), InvalidAccountState> {
+        let Self::Initialized(account) = self else {
+            return Err(InvalidAccountState::Uninitialized);
+        };
+        let base = match account {
+            InitializedAccount::V1(account) => account.to_v2(),
+            InitializedAccount::V2(account) => account.clone(),
+            InitializedAccount::V3(account) => {
+                account.bitcoin_pq_key = bitcoin_pq_key;
+                return Ok(());
+            }
+        };
+        *account = InitializedAccount::V3(AccountV3 { account: base, bitcoin_pq_key });
+        Ok(())
     }
 
     #[inline]
     pub fn set_amount(&mut self, amount: Balance) {
         match self {
-            Self::V1(account) => account.amount = amount,
-            Self::V2(account) => account.amount = amount,
+            Self::Uninitialized(account) => account.amount = amount,
+            Self::Initialized(account) => account.set_amount(amount),
         }
     }
 
+    /// Fails on an uninitialized account, which can never have locked balance.
     #[inline]
-    pub fn set_locked(&mut self, locked: Balance) {
+    pub fn set_locked(&mut self, locked: Balance) -> Result<(), InvalidAccountState> {
         match self {
-            Self::V1(account) => account.locked = locked,
-            Self::V2(account) => account.locked = locked,
+            Self::Uninitialized(_) => Err(InvalidAccountState::Uninitialized),
+            Self::Initialized(account) => {
+                account.set_locked(locked);
+                Ok(())
+            }
         }
     }
 
+    /// Fails on an uninitialized account. Call [`Self::initialize`] first.
     #[inline]
-    pub fn set_contract(&mut self, contract: AccountContract) {
+    pub fn set_contract(&mut self, contract: AccountContract) -> Result<(), InvalidAccountState> {
         match self {
-            Self::V1(account) => match contract {
-                AccountContract::None | AccountContract::Local(_) => {
-                    account.code_hash = contract.local_code().unwrap_or_default();
-                }
-                _ => {
-                    let mut account_v2 = account.to_v2();
-                    account_v2.contract = contract;
-                    *self = Self::V2(account_v2);
-                }
-            },
-            Self::V2(account) => {
-                account.contract = contract;
+            Self::Uninitialized(_) => Err(InvalidAccountState::Uninitialized),
+            Self::Initialized(account) => {
+                account.set_contract(contract);
+                Ok(())
             }
         }
     }
@@ -290,8 +492,124 @@ impl Account {
     #[inline]
     pub fn set_storage_usage(&mut self, storage_usage: StorageUsage) {
         match self {
+            Self::Uninitialized(account) => account.storage_usage = storage_usage,
+            Self::Initialized(account) => account.set_storage_usage(storage_usage),
+        }
+    }
+}
+
+impl InitializedAccount {
+    #[inline]
+    fn amount(&self) -> Balance {
+        match self {
+            Self::V1(account) => account.amount,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.amount,
+        }
+    }
+
+    #[inline]
+    fn locked(&self) -> Balance {
+        match self {
+            Self::V1(account) => account.locked,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.locked,
+        }
+    }
+
+    #[inline]
+    fn contract(&self) -> Cow<'_, AccountContract> {
+        match self {
+            Self::V1(account) => {
+                Cow::Owned(AccountContract::from_local_code_hash(account.code_hash))
+            }
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
+                Cow::Borrowed(&account.contract)
+            }
+        }
+    }
+
+    #[inline]
+    fn storage_usage(&self) -> StorageUsage {
+        match self {
+            Self::V1(account) => account.storage_usage,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.storage_usage,
+        }
+    }
+
+    #[inline]
+    fn version(&self) -> AccountVersion {
+        match self {
+            Self::V1(_) => AccountVersion::V1,
+            Self::V2(_) => AccountVersion::V2,
+            Self::V3(_) => AccountVersion::V3,
+        }
+    }
+
+    #[inline]
+    fn global_contract_hash(&self) -> Option<CryptoHash> {
+        match self.contract().as_ref() {
+            AccountContract::Global(hash) => Some(*hash),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn global_contract_account_id(&self) -> Option<&AccountId> {
+        match self {
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => match &account.contract {
+                AccountContract::GlobalByAccount(id) => Some(id),
+                _ => None,
+            },
+            Self::V1(_) => None,
+        }
+    }
+
+    #[inline]
+    fn local_contract_hash(&self) -> Option<CryptoHash> {
+        self.contract().local_code()
+    }
+
+    #[inline]
+    fn set_amount(&mut self, amount: Balance) {
+        match self {
+            Self::V1(account) => account.amount = amount,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.amount = amount,
+        }
+    }
+
+    #[inline]
+    fn set_locked(&mut self, locked: Balance) {
+        match self {
+            Self::V1(account) => account.locked = locked,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.locked = locked,
+        }
+    }
+
+    #[inline]
+    fn set_contract(&mut self, contract: AccountContract) {
+        match self {
+            Self::V1(account) => match contract {
+                AccountContract::None | AccountContract::Local(_) => {
+                    account.code_hash = contract.local_code().unwrap_or_default();
+                }
+                AccountContract::Global(_) | AccountContract::GlobalByAccount(_) => {
+                    let mut account_v2 = account.to_v2();
+                    account_v2.contract = contract;
+                    *self = Self::V2(account_v2);
+                }
+            },
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
+                account.contract = contract;
+            }
+        }
+    }
+
+    #[inline]
+    fn set_storage_usage(&mut self, storage_usage: StorageUsage) {
+        match self {
             Self::V1(account) => account.storage_usage = storage_usage,
-            Self::V2(account) => account.storage_usage = storage_usage,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
+                account.storage_usage = storage_usage
+            }
         }
     }
 }
@@ -305,14 +623,27 @@ struct SerdeAccount {
     locked: Balance,
     code_hash: CryptoHash,
     storage_usage: StorageUsage,
-    /// Version of Account in re migrations and similar.
+    /// Account storage layout version, used for migrations and similar.
+    /// Scoped to `state`.
     #[serde(default)]
     version: AccountVersion,
+    /// Whether the account's state has been installed. Absent from documents
+    /// written before universal accounts existed, which are all initialized.
+    #[serde(default, skip_serializing_if = "AccountState::is_initialized")]
+    state: AccountState,
+    /// Only ever present on an uninitialized account, where it is mandatory:
+    /// see [`UninitializedAccountV1::bootstrap_nonce`]. Kept as an `Option` so
+    /// that a document which omits it is rejected rather than silently reset to
+    /// zero, which would let a state init be replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bootstrap_nonce: Option<Nonce>,
     /// Global contracts fields
     #[serde(default, skip_serializing_if = "Option::is_none")]
     global_contract_hash: Option<CryptoHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     global_contract_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bitcoin_pq_key: Option<CryptoHash>,
 }
 
 impl<'de> serde::Deserialize<'de> for Account {
@@ -337,14 +668,29 @@ impl<'de> serde::Deserialize<'de> for Account {
             ));
         }
 
+        if (account_data.version == AccountVersion::V3) != account_data.bitcoin_pq_key.is_some() {
+            return Err(serde::de::Error::custom(
+                "Bitcoin ML-DSA commitment requires account version V3",
+            ));
+        }
+        if !account_data.state.is_initialized() {
+            return uninitialized_account_from_serde(account_data)
+                .map_err(serde::de::Error::custom);
+        }
+        if account_data.bootstrap_nonce.is_some() {
+            return Err(serde::de::Error::custom(
+                "an initialized account can't have a bootstrap nonce",
+            ));
+        }
+
         match account_data.version {
-            AccountVersion::V1 => Ok(Account::V1(AccountV1 {
+            AccountVersion::V1 => Ok(Account::Initialized(InitializedAccount::V1(AccountV1 {
                 amount: account_data.amount,
                 locked: account_data.locked,
                 code_hash: account_data.code_hash,
                 storage_usage: account_data.storage_usage,
-            })),
-            AccountVersion::V2 => {
+            }))),
+            AccountVersion::V2 | AccountVersion::V3 => {
                 let contract = match account_data.global_contract_account_id {
                     Some(account_id) => AccountContract::GlobalByAccount(account_id),
                     None => match account_data.global_contract_hash {
@@ -353,15 +699,44 @@ impl<'de> serde::Deserialize<'de> for Account {
                     },
                 };
 
-                Ok(Account::V2(AccountV2 {
+                let account = AccountV2 {
                     amount: account_data.amount,
                     locked: account_data.locked,
                     storage_usage: account_data.storage_usage,
                     contract,
-                }))
+                };
+                let account = match account_data.bitcoin_pq_key {
+                    Some(bitcoin_pq_key) => {
+                        InitializedAccount::V3(AccountV3 { account, bitcoin_pq_key })
+                    }
+                    None => InitializedAccount::V2(account),
+                };
+                Ok(Account::Initialized(account))
             }
         }
     }
+}
+
+/// Rebuild an uninitialized account, rejecting the fields it can never carry.
+fn uninitialized_account_from_serde(account: SerdeAccount) -> Result<Account, &'static str> {
+    if account.version != AccountVersion::V1 {
+        return Err("an uninitialized account must be version V1");
+    }
+    if account.locked != Balance::ZERO {
+        return Err("an uninitialized account can't have locked balance");
+    }
+    if account.code_hash != CryptoHash::default()
+        || account.global_contract_hash.is_some()
+        || account.global_contract_account_id.is_some()
+    {
+        return Err("an uninitialized account can't have a contract");
+    }
+    // Defaulting this would reset the account's replay barrier, so a document
+    // that omits it is malformed rather than merely incomplete.
+    let Some(bootstrap_nonce) = account.bootstrap_nonce else {
+        return Err("an uninitialized account must carry a bootstrap nonce");
+    };
+    Ok(Account::new_uninitialized(account.amount, account.storage_usage, bootstrap_nonce))
 }
 
 impl serde::Serialize for Account {
@@ -377,8 +752,11 @@ impl serde::Serialize for Account {
             code_hash,
             storage_usage: self.storage_usage(),
             version,
+            state: self.state(),
+            bootstrap_nonce: self.bootstrap_nonce(),
             global_contract_hash: self.global_contract_hash(),
             global_contract_account_id: self.global_contract_account_id().cloned(),
+            bitcoin_pq_key: self.bitcoin_pq_key(),
         };
         repr.serialize(serializer)
     }
@@ -401,6 +779,8 @@ impl schemars::JsonSchema for Account {
 enum BorshVersionedAccount {
     // V1 is not included since it is serialized directly without being wrapped in enum
     V2(AccountV2) = 0,
+    Uninitialized(UninitializedAccountV1) = 1,
+    V3(AccountV3) = 2,
 }
 
 impl BorshDeserialize for Account {
@@ -411,7 +791,13 @@ impl BorshDeserialize for Account {
         if sentinel_or_amount == Account::SERIALIZATION_SENTINEL {
             let versioned_account = BorshVersionedAccount::deserialize_reader(rd)?;
             let account = match versioned_account {
-                BorshVersionedAccount::V2(account_v2) => Account::V2(account_v2),
+                BorshVersionedAccount::V2(account_v2) => {
+                    Account::Initialized(InitializedAccount::V2(account_v2))
+                }
+                BorshVersionedAccount::Uninitialized(account) => Account::Uninitialized(account),
+                BorshVersionedAccount::V3(account) => {
+                    Account::Initialized(InitializedAccount::V3(account))
+                }
             };
             Ok(account)
         } else {
@@ -420,12 +806,9 @@ impl BorshDeserialize for Account {
             let code_hash = CryptoHash::deserialize_reader(rd)?;
             let storage_usage = StorageUsage::deserialize_reader(rd)?;
 
-            Ok(Account::V1(AccountV1 {
-                amount: sentinel_or_amount,
-                locked,
-                code_hash,
-                storage_usage,
-            }))
+            let account_v1 =
+                AccountV1 { amount: sentinel_or_amount, locked, code_hash, storage_usage };
+            Ok(Account::Initialized(InitializedAccount::V1(account_v1)))
         }
     }
 }
@@ -433,8 +816,18 @@ impl BorshDeserialize for Account {
 impl BorshSerialize for Account {
     fn serialize<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
         let versioned_account = match self {
-            Account::V1(account_v1) => return account_v1.serialize(writer),
-            Account::V2(account_v2) => BorshVersionedAccount::V2(account_v2.clone()),
+            Account::Initialized(InitializedAccount::V1(account_v1)) => {
+                return account_v1.serialize(writer);
+            }
+            Account::Initialized(InitializedAccount::V2(account_v2)) => {
+                BorshVersionedAccount::V2(account_v2.clone())
+            }
+            Account::Initialized(InitializedAccount::V3(account)) => {
+                BorshVersionedAccount::V3(account.clone())
+            }
+            Account::Uninitialized(account) => {
+                BorshVersionedAccount::Uninitialized(account.clone())
+            }
         };
         let sentinel = Account::SERIALIZATION_SENTINEL;
         BorshSerialize::serialize(&sentinel, writer)?;
@@ -473,6 +866,15 @@ pub struct AccessKey {
 impl AccessKey {
     pub const ACCESS_KEY_NONCE_RANGE_MULTIPLIER: u64 = 1_000_000;
 
+    /// Borsh-serialized size of a Nonce value (u64), stored as gas key nonce trie values.
+    pub const NONCE_VALUE_LEN: usize = std::mem::size_of::<Nonce>();
+
+    /// Minimum borsh-serialized size of an AccessKey with a gas key permission.
+    /// This is the size for GasKeyFullAccess (the smallest gas key variant).
+    pub fn min_gas_key_borsh_len() -> usize {
+        borsh::object_length(&Self::gas_key_full_access(0)).unwrap()
+    }
+
     pub fn full_access() -> Self {
         Self { nonce: 0, permission: AccessKeyPermission::FullAccess }
     }
@@ -504,7 +906,7 @@ impl AccessKey {
         match &self.permission {
             AccessKeyPermission::GasKeyFunctionCall(gas_key_info, _)
             | AccessKeyPermission::GasKeyFullAccess(gas_key_info) => Some(gas_key_info),
-            _ => None,
+            AccessKeyPermission::FunctionCall(_) | AccessKeyPermission::FullAccess => None,
         }
     }
 
@@ -512,7 +914,7 @@ impl AccessKey {
         match &mut self.permission {
             AccessKeyPermission::GasKeyFunctionCall(gas_key_info, _)
             | AccessKeyPermission::GasKeyFullAccess(gas_key_info) => Some(gas_key_info),
-            _ => None,
+            AccessKeyPermission::FunctionCall(_) | AccessKeyPermission::FullAccess => None,
         }
     }
 }
@@ -539,6 +941,10 @@ impl GasKeyInfo {
     /// Maximum gas key balance that can be burned during key or account deletion.
     /// Deletion fails if the (sum of) gas key balance(s) exceeds this threshold.
     pub const MAX_BALANCE_TO_BURN: Balance = Balance::from_near(1);
+
+    pub fn borsh_len() -> usize {
+        borsh::object_length(&Self { balance: Balance::from_yoctonear(0), num_nonces: 0 }).unwrap()
+    }
 }
 
 /// Defines permissions for AccessKey
@@ -575,7 +981,7 @@ impl AccessKeyPermission {
         match self {
             AccessKeyPermission::FunctionCall(permission)
             | AccessKeyPermission::GasKeyFunctionCall(_, permission) => Some(permission),
-            _ => None,
+            AccessKeyPermission::FullAccess | AccessKeyPermission::GasKeyFullAccess(_) => None,
         }
     }
 
@@ -583,7 +989,7 @@ impl AccessKeyPermission {
         match self {
             AccessKeyPermission::FunctionCall(permission)
             | AccessKeyPermission::GasKeyFunctionCall(_, permission) => Some(permission),
-            _ => None,
+            AccessKeyPermission::FullAccess | AccessKeyPermission::GasKeyFullAccess(_) => None,
         }
     }
 }
@@ -629,6 +1035,15 @@ pub struct FunctionCallPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use expect_test::expect;
+
+    fn initialized_v1(account: AccountV1) -> Account {
+        Account::Initialized(InitializedAccount::V1(account))
+    }
+
+    fn initialized_v2(account: AccountV2) -> Account {
+        Account::Initialized(InitializedAccount::V2(account))
+    }
 
     fn create_serde_account(
         code_hash: CryptoHash,
@@ -641,8 +1056,11 @@ mod tests {
             code_hash,
             storage_usage: 1000,
             version: AccountVersion::V2,
+            state: AccountState::Initialized,
+            bootstrap_nonce: None,
             global_contract_hash,
             global_contract_account_id,
+            bitcoin_pq_key: None,
         }
     }
 
@@ -662,14 +1080,17 @@ mod tests {
             code_hash: old_account.code_hash,
             storage_usage: old_account.storage_usage,
             version: AccountVersion::V1,
+            state: AccountState::Initialized,
+            bootstrap_nonce: None,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         };
         let actual_serde_repr: SerdeAccount = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(actual_serde_repr, expected_serde_repr);
 
         let new_account: Account = serde_json::from_str(&serialized_account).unwrap();
-        assert_eq!(new_account, Account::V1(old_account));
+        assert_eq!(new_account, initialized_v1(old_account));
 
         let new_serialized_account = serde_json::to_string(&new_account).unwrap();
         let deserialized_account: Account = serde_json::from_str(&new_serialized_account).unwrap();
@@ -686,7 +1107,7 @@ mod tests {
         };
         let old_bytes = borsh::to_vec(&old_account).unwrap();
         let new_account = <Account as BorshDeserialize>::deserialize(&mut &old_bytes[..]).unwrap();
-        assert_eq!(new_account, Account::V1(old_account));
+        assert_eq!(new_account, initialized_v1(old_account));
 
         let new_bytes = borsh::to_vec(&new_account).unwrap();
         assert_eq!(new_bytes, old_bytes);
@@ -703,7 +1124,7 @@ mod tests {
             storage_usage: 1000,
             contract: AccountContract::Local(CryptoHash::hash_bytes(&[42])),
         };
-        let account = Account::V2(account_v2.clone());
+        let account = initialized_v2(account_v2.clone());
 
         let serialized_account = serde_json::to_string(&account).unwrap();
         let expected_serde_repr = SerdeAccount {
@@ -712,14 +1133,31 @@ mod tests {
             code_hash: account_v2.contract.local_code().unwrap_or_default(),
             storage_usage: account_v2.storage_usage,
             version: AccountVersion::V2,
+            state: AccountState::Initialized,
+            bootstrap_nonce: None,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         };
         let actual_serde_repr: SerdeAccount = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(actual_serde_repr, expected_serde_repr);
 
         let deserialized_account: Account = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(deserialized_account, account);
+    }
+
+    #[test]
+    fn test_bitcoin_commitment_survives_account_serialization() {
+        let mut account =
+            Account::new(Balance::from_near(1), Balance::ZERO, AccountContract::None, 100);
+        account.set_bitcoin_pq_key(CryptoHash::hash_bytes(b"key")).unwrap();
+        let bytes = borsh::to_vec(&account).unwrap();
+        assert_eq!(&bytes[..16], &[u8::MAX; 16]);
+        assert_eq!(bytes[16], 2);
+        assert_eq!(borsh::from_slice::<Account>(&bytes).unwrap(), account);
+        let json = serde_json::to_string(&account).unwrap();
+        assert_eq!(serde_json::from_str::<Account>(&json).unwrap(), account);
+        assert!(serde_json::from_str::<Account>(&json.replace("V3", "V1")).is_err());
     }
 
     #[test]
@@ -730,7 +1168,7 @@ mod tests {
             storage_usage: 1000,
             contract: AccountContract::Global(CryptoHash::hash_bytes(&[42])),
         };
-        let account = Account::V2(account_v2);
+        let account = initialized_v2(account_v2);
         let serialized_account = borsh::to_vec(&account).unwrap();
         let deserialized_account =
             <Account as BorshDeserialize>::deserialize(&mut &serialized_account[..]).unwrap();
@@ -782,17 +1220,252 @@ mod tests {
             code_hash: CryptoHash::hash_bytes(&[42]),
             storage_usage: 300,
         };
-        let mut account = Account::V1(account_v1);
+        let mut account = initialized_v1(account_v1);
         let contract = AccountContract::Local(CryptoHash::hash_bytes(&[42]));
-        account.set_contract(contract);
-        assert!(matches!(account, Account::V1(_)));
+        account.set_contract(contract).unwrap();
+        assert!(matches!(account, Account::Initialized(InitializedAccount::V1(_))));
 
         let contract = AccountContract::None;
-        account.set_contract(contract);
-        assert!(matches!(account, Account::V1(_)));
+        account.set_contract(contract).unwrap();
+        assert!(matches!(account, Account::Initialized(InitializedAccount::V1(_))));
 
         let contract = AccountContract::Global(CryptoHash::hash_bytes(&[42]));
-        account.set_contract(contract);
-        assert!(matches!(account, Account::V2(_)));
+        account.set_contract(contract).unwrap();
+        assert!(matches!(account, Account::Initialized(InitializedAccount::V2(_))));
+    }
+
+    /// Seed for an uninitialized account's pre-key nonce. An arbitrary
+    /// non-zero value: zero is what a missing field would decode to, so these
+    /// tests would not catch a dropped field if they used it.
+    const TEST_BOOTSTRAP_NONCE: Nonce = 7_000_000;
+
+    fn borsh_hex(account: &Account) -> String {
+        borsh::to_vec(account).unwrap().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn uninitialized_serde_account() -> SerdeAccount {
+        SerdeAccount {
+            amount: Balance::from_yoctonear(100),
+            locked: Balance::ZERO,
+            code_hash: CryptoHash::default(),
+            storage_usage: 300,
+            version: AccountVersion::V1,
+            state: AccountState::Uninitialized,
+            bootstrap_nonce: Some(TEST_BOOTSTRAP_NONCE),
+            global_contract_hash: None,
+            global_contract_account_id: None,
+            bitcoin_pq_key: None,
+        }
+    }
+
+    fn deserialize_account(repr: &SerdeAccount) -> Result<Account, serde_json::Error> {
+        serde_json::from_str(&serde_json::to_string(repr).unwrap())
+    }
+
+    /// Pins the on-wire encoding of every representation, so a change to the
+    /// `Account` shape that also moves the bytes can't pass unnoticed.
+    #[test]
+    fn borsh_encoding_is_stable() {
+        let v1 = initialized_v1(AccountV1 {
+            amount: Balance::from_yoctonear(100),
+            locked: Balance::from_yoctonear(200),
+            code_hash: CryptoHash::hash_bytes(&[42]),
+            storage_usage: 300,
+        });
+        expect!["64000000000000000000000000000000c8000000000000000000000000000000684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc12c01000000000000"].assert_eq(&borsh_hex(&v1));
+
+        let v2 = initialized_v2(AccountV2 {
+            amount: Balance::from_yoctonear(100),
+            locked: Balance::from_yoctonear(200),
+            storage_usage: 300,
+            contract: AccountContract::Global(CryptoHash::hash_bytes(&[42])),
+        });
+        expect!["ffffffffffffffffffffffffffffffff0064000000000000000000000000000000c80000000000000000000000000000002c0100000000000002684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1"].assert_eq(&borsh_hex(&v2));
+
+        let uninitialized =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        expect![
+            "ffffffffffffffffffffffffffffffff01640000000000000000000000000000002c01000000000000c0cf6a0000000000"
+        ]
+        .assert_eq(&borsh_hex(&uninitialized));
+    }
+
+    #[test]
+    fn uninitialized_account_accessors() {
+        let account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+
+        assert!(!account.is_initialized());
+        assert_eq!(account.amount(), Balance::from_yoctonear(100));
+        assert_eq!(account.locked(), Balance::ZERO);
+        assert_eq!(account.storage_usage(), 300);
+        assert_eq!(account.version(), AccountVersion::V1);
+        assert!(account.contract().is_none());
+        assert_eq!(account.local_contract_hash(), None);
+        assert_eq!(account.global_contract_hash(), None);
+        assert_eq!(account.global_contract_account_id(), None);
+    }
+
+    #[test]
+    fn initialize_keeps_balance_and_storage_usage() {
+        let mut account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        // A transfer can credit the account while it is still uninitialized.
+        account.set_amount(Balance::from_yoctonear(500));
+
+        account.initialize().unwrap();
+
+        assert!(account.is_initialized());
+        assert_eq!(account.amount(), Balance::from_yoctonear(500));
+        assert_eq!(account.locked(), Balance::ZERO);
+        assert_eq!(account.storage_usage(), 300);
+        assert_eq!(account.version(), AccountVersion::V1);
+        assert!(account.contract().is_none());
+    }
+
+    #[test]
+    fn initialize_twice_fails() {
+        let mut account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        assert_eq!(account.initialize(), Ok(()));
+        assert_eq!(account.initialize(), Err(InvalidAccountState::AlreadyInitialized));
+    }
+
+    #[test]
+    fn uninitialized_account_rejects_locked_and_contract() {
+        let mut account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        let contract = AccountContract::Local(CryptoHash::hash_bytes(&[42]));
+
+        assert_eq!(
+            account.set_locked(Balance::from_yoctonear(1)),
+            Err(InvalidAccountState::Uninitialized)
+        );
+        assert_eq!(account.set_contract(contract), Err(InvalidAccountState::Uninitialized));
+    }
+
+    #[test]
+    fn initialized_account_accepts_locked_and_contract() {
+        let mut account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        let contract = AccountContract::Local(CryptoHash::hash_bytes(&[42]));
+
+        account.initialize().unwrap();
+        account.set_locked(Balance::from_yoctonear(7)).unwrap();
+        account.set_contract(contract.clone()).unwrap();
+
+        assert_eq!(account.locked(), Balance::from_yoctonear(7));
+        assert_eq!(account.contract().as_ref(), &contract);
+    }
+
+    #[test]
+    fn uninitialized_account_borsh_serialization() {
+        let account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+
+        let bytes = borsh::to_vec(&account).unwrap();
+        let deserialized = <Account as BorshDeserialize>::deserialize(&mut &bytes[..]).unwrap();
+        assert_eq!(deserialized, account);
+    }
+
+    /// An unknown wrapper discriminant must fail loudly rather than decode as
+    /// something else. This is what stops an older binary from misreading an
+    /// account variant it does not know about.
+    #[test]
+    fn borsh_deserialization_rejects_unknown_discriminant() {
+        let account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+        let mut bytes = borsh::to_vec(&account).unwrap();
+
+        // The discriminant sits right after the sentinel.
+        let sentinel_len = borsh::to_vec(&Account::SERIALIZATION_SENTINEL).unwrap().len();
+        assert_eq!(bytes[sentinel_len], 1, "uninitialized accounts are discriminant 1");
+        bytes[sentinel_len] = 3;
+
+        assert!(<Account as BorshDeserialize>::deserialize(&mut &bytes[..]).is_err());
+    }
+
+    #[test]
+    fn uninitialized_account_serde_serialization() {
+        let account =
+            Account::new_uninitialized(Balance::from_yoctonear(100), 300, TEST_BOOTSTRAP_NONCE);
+
+        let serialized_account = serde_json::to_string(&account).unwrap();
+        expect![[r#"{"amount":"100","locked":"0","code_hash":"11111111111111111111111111111111","storage_usage":300,"version":"V1","state":"uninitialized","bootstrap_nonce":7000000}"#]].assert_eq(&serialized_account);
+
+        let deserialized_account: Account = serde_json::from_str(&serialized_account).unwrap();
+        assert_eq!(deserialized_account, account);
+    }
+
+    /// Existing accounts must serialize exactly as before, so that documents
+    /// written by older binaries and by this one stay interchangeable.
+    #[test]
+    fn initialized_account_serde_serialization_omits_state() {
+        let account = Account::new(
+            Balance::from_yoctonear(100),
+            Balance::from_yoctonear(200),
+            AccountContract::Local(CryptoHash::hash_bytes(&[42])),
+            300,
+        );
+
+        let serialized_account = serde_json::to_string(&account).unwrap();
+        assert!(!serialized_account.contains("\"state\""), "{serialized_account}");
+    }
+
+    /// The bootstrap nonce is an account's only replay barrier before its state
+    /// arrives, so a document that omits it must be rejected rather than
+    /// defaulted. Silently reading it back as zero would make every nonce
+    /// admissible again, which is exactly what a state dump round trip would do
+    /// if the field were `#[serde(default)]` on a bare `Nonce`.
+    #[test]
+    fn uninitialized_account_serde_requires_a_bootstrap_nonce() {
+        let mut missing = uninitialized_serde_account();
+        missing.bootstrap_nonce = None;
+        assert!(deserialize_account(&missing).is_err());
+
+        // Zero is a legal value, but only when it was actually written.
+        let mut zero = uninitialized_serde_account();
+        zero.bootstrap_nonce = Some(0);
+        assert!(deserialize_account(&zero).is_ok());
+    }
+
+    /// An initialized account has no pre-key nonce; its keys carry their own.
+    /// Accepting one would mean two disagreeing sources for the same account.
+    #[test]
+    fn initialized_account_serde_rejects_a_bootstrap_nonce() {
+        let mut repr = uninitialized_serde_account();
+        repr.state = AccountState::Initialized;
+        repr.bootstrap_nonce = Some(TEST_BOOTSTRAP_NONCE);
+        assert!(deserialize_account(&repr).is_err());
+
+        // The same document without it is fine.
+        repr.bootstrap_nonce = None;
+        assert!(deserialize_account(&repr).is_ok());
+    }
+
+    #[test]
+    fn uninitialized_account_serde_deserialization_rejects_impossible_fields() {
+        assert!(deserialize_account(&uninitialized_serde_account()).is_ok());
+
+        let mut wrong_version = uninitialized_serde_account();
+        wrong_version.version = AccountVersion::V2;
+        assert!(deserialize_account(&wrong_version).is_err());
+
+        let mut locked = uninitialized_serde_account();
+        locked.locked = Balance::from_yoctonear(1);
+        assert!(deserialize_account(&locked).is_err());
+
+        let mut local_contract = uninitialized_serde_account();
+        local_contract.code_hash = CryptoHash::hash_bytes(&[42]);
+        assert!(deserialize_account(&local_contract).is_err());
+
+        let mut global_contract = uninitialized_serde_account();
+        global_contract.global_contract_hash = Some(CryptoHash::hash_bytes(&[42]));
+        assert!(deserialize_account(&global_contract).is_err());
+
+        let mut global_by_account = uninitialized_serde_account();
+        global_by_account.global_contract_account_id =
+            Some(AccountId::try_from("test.near".to_string()).unwrap());
+        assert!(deserialize_account(&global_by_account).is_err());
     }
 }

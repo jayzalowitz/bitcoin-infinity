@@ -18,7 +18,7 @@ This hub links all major documentation for building, integrating, operating, and
 
 ## Protocol Reference
 
-- [Protocol Limits and Parameters](protocol-limits.md): gas, transaction, contract, storage, and VM limits at protocol version 84.
+- [Protocol Limits and Parameters](protocol-limits.md): gas, transaction, contract, storage, and VM limits at protocol version 88.
 
 ## Development and Testing
 
@@ -43,7 +43,7 @@ This hub links all major documentation for building, integrating, operating, and
 - [Launch Updates Signup](index.html#launch-updates): mailing-list subscription path plus GitHub and whitepaper links for prelaunch updates.
 - [Blog Draft - What Bitcoin Infinity Is](blog-what-is-bitcoin-infinity.md): high-level technical narrative for launch audiences.
 - [Blog Draft - UTXO to Genesis Deep Dive](blog-utxo-to-genesis-deep-dive.md): deterministic genesis and reconciliation walkthrough.
-- [Blog Draft - Patoshi Balance Floor Explainer](blog-patoshi-balance-floor-explainer.md): technical versus external policy boundaries.
+- [Blog Draft - Patoshi Balance Floor Explainer](blog-patoshi-balance-floor-explainer.md): address preservation, owner authorization, and epoch sweeps.
 
 ## Release Documentation
 
@@ -68,7 +68,7 @@ This hub links all major documentation for building, integrating, operating, and
 - [Genesis Determinism Check](genesis-determinism-check.md): enforce same-input genesis hash stability and capture supply metadata.
 - [Snapshot Supply Reconciliation](snapshot-supply-reconciliation.md): compare genesis supply against `bitcoin-cli gettxoutsetinfo` snapshot totals.
 - [Release Artifact Manifest](release-artifact-manifest.md): checksummed release binaries plus machine-readable metadata for candidate commits.
-- [Issue #11 Execution Report](issue-11-execution-report.md): launch-plan execution details and completion artifacts.
+- [Historical Issue #11 Execution Report](issue-11-execution-report.md): launch-plan execution details and completion artifacts.
 
 ## Recommended Reading Order
 

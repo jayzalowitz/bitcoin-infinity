@@ -16,6 +16,124 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  consensus:
+    name: Consensus node
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: nearcore
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - name: Make room for RocksDB and Wasmtime builds
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
+      - name: Restore node build dependencies
+        id: node-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: nearcore-node-ubuntu24-x64-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/.cargo/config.toml') }}
+          restore-keys: |
+            nearcore-vm-crypto-ubuntu24-x64-test_features-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/runtime/near-test-contracts/**/Cargo.lock', 'nearcore/.cargo/config.toml') }}
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
+      - name: Build the consensus node
+        run: cargo build --locked -p neard
+      - name: Save compiled node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
+      - name: Validate stock and funded genesis with the migrated node
+        working-directory: .
+        env:
+          NEARD_BIN: ${{ github.workspace }}/nearcore/target/debug/neard
+        run: cargo +stable test --locked -p bitinfinity-tools --test patoshi_genesis -- --ignored --exact migrated_node_validates_stock_and_funded_genesis
+      - name: Exercise finalized post-quantum transactions on a fresh node
+        working-directory: .
+        run: |
+          cargo +stable build --locked -p bitinfinity-neard -p bitinfinity-tools -p bitinfinity-btcrpc
+          python3 scripts/launch/test_pq_node.py
+      - name: Verify Bitcoin ownership and post-quantum consensus rules
+        run: |
+          cargo test --locked -p node-runtime --features test_features --lib patoshi
+          cargo test --locked -p node-runtime --features test_features --lib enrolled_bitcoin_account_rejects_classical_spends_and_rotates
+          cargo test --locked -p near-chain --features test_features --lib hybrid_validator_retains_the_existing_vrf
+          cargo test --locked -p near-primitives --features test_features --lib published_parity_and_reconstruction_are_compatible
+      - name: Verify the estimator database migration
+        run: cargo test --locked -p estimator-warehouse -- --skip ultra_slow_test_full_estimator
+
+  vm-crypto:
+    name: VM and crypto compatibility
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: nearcore
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - name: Restore VM test build
+        id: vm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: nearcore-vm-crypto-ubuntu24-x64-test_features-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/runtime/near-test-contracts/**/Cargo.lock', 'nearcore/.cargo/config.toml') }}
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
+      - name: Compile crypto and VM tests
+        run: |
+          cargo check --locked -p near-crypto --benches
+          cargo test --locked -p near-crypto --lib --no-run
+          cargo test --locked -p near-vm-runner --features test_features --lib --no-run
+      - name: Save compiled VM tests
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: ${{ steps.vm-cache.outputs.cache-primary-key }}
+      - name: Test VM compatibility
+        run: |
+          cargo test --locked -p near-vm-runner --features test_features --lib -- \
+            p256_verify contract_key_decoding_respects_each_protocol_gate runtime_errors::test_trap tests::cache::test_wasmtime_ \
+            wasmtime_runner::trap_classification::tests::test_all_wasmtime_traps_classified \
+            wasmtime_runner::test_loaded_module_weight::loaded_module_weight_covers_the_retained_heap
+      - name: Test crypto compatibility
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p near-crypto --lib
+
   # ─────────────────────────────────────────────
   # Build all three binaries in release mode
   # ─────────────────────────────────────────────
@@ -141,10 +259,13 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Audit workspace dependencies
-        run: cargo audit
+        run: cargo audit -D unsound -D yanked --file Cargo.lock
 
       - name: Audit near-account-id dependencies
-        run: cargo audit --file near-account-id/Cargo.lock
+        run: cargo audit -D unsound -D yanked --file near-account-id/Cargo.lock
+
+      - name: Audit node runtime dependencies
+        run: cargo audit -D unsound -D yanked --file nearcore/Cargo.lock
 
   # ─────────────────────────────────────────────
   # Fuzz (short run on CI — full runs are nightly)

@@ -1,4 +1,6 @@
-# Bitcoin Infinity - Working Implementation Plan
+# Bitcoin Infinity — historical implementation plan
+
+This early planning record describes proposed work. For current commands and feature availability, see the [quick start](QUICKSTART.md) and [architecture overview](docs/architecture-overview.md).
 
 ## Overview
 Creating a fully functional L1 blockchain based on NEAR Protocol that accepts Bitcoin addresses as account IDs and uses secp256k1 keys for user accounts.
@@ -57,7 +59,7 @@ neard run --home ~/.bitinfinity/
 ```
 
 ### Testnet Workflow
-1. User generates Bitcoin keypair: `bitinfinity-tools keygen`
+1. User generates Bitcoin keypair: `bitinfinity-tools generate-keypair`
 2. User gets Bitcoin address and private key
 3. User can sign transactions with their Bitcoin key
 4. Transactions are verified using signature recovery
@@ -73,7 +75,7 @@ neard run --home ~/.bitinfinity/
 
 ### Phase 2: Full Features (When Bitcoin sync completes)
 - [ ] Real UTXO snapshot parsing
-- [ ] Patoshi coin identification and reassignment
+- [ ] Import heuristically attributed Patoshi address labels from CSV and preserve each matching address and allocation in the new BIT genesis
 - [ ] Bitcoin RPC compatibility layer
 - [ ] Multi-node validator network
 
@@ -127,7 +129,7 @@ No extra steps for users - just sign and send with their Bitcoin key.
 
 ```bash
 # Generate keypair
-bitinfinity-tools keygen > keypair.json
+bitinfinity-tools generate-keypair > keypair.json
 
 # Create transaction with Bitcoin key
 # (using Bitcoin transaction library to sign)
@@ -151,8 +153,3 @@ curl -X POST http://localhost:3030 \
     }
   }'
 ```
-
-## Bitcoin Core Status
-- Current: 57.6% synced (750K / 937K blocks)
-- ETA: ~2-3 hours remaining
-- Once complete: Can generate real genesis from Bitcoin UTXO state

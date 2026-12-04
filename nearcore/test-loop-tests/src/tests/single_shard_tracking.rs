@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
-
+use crate::setup;
+use crate::setup::builder::TestLoopBuilder;
+use crate::utils::retrieve_client_actor;
+use crate::utils::setups::derive_new_epoch_config_from_boundary;
 use itertools::Itertools;
 use near_async::time::Duration;
 use near_chain_configs::test_genesis::{TestEpochConfigBuilder, ValidatorsSpec};
@@ -13,11 +14,8 @@ use near_primitives::version::{PROD_GENESIS_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use near_store::adapter::StoreAdapter as _;
 use near_store::adapter::chain_store::ChainStoreAdapter;
 use near_store::{DBCol, ShardUId};
-
-use crate::setup;
-use crate::setup::builder::TestLoopBuilder;
-use crate::utils::retrieve_client_actor;
-use crate::utils::setups::derive_new_epoch_config_from_boundary;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 // We set small gc_step_period in tests to help make sure gc runs at least as often as blocks are
 // produced.
@@ -29,6 +27,9 @@ const GC_NUM_EPOCHS_TO_KEEP: u64 = MIN_GC_NUM_EPOCHS_TO_KEEP;
 /// Ensure that shard data is stored only for the shards it is tracking.
 /// Verify that old data is garbage collected for all shards.
 #[test]
+// TODO(spice-data-distribution): tests marked ignore under spice need receipt-proof pull
+// recovery — tracking-only nodes get no receipt-proof pushes; re-enable with (#16275).
+#[cfg_attr(feature = "protocol_feature_spice", ignore = "needs receipt-proof pull recovery")]
 fn test_rpc_single_shard_tracking() {
     init_test_logger();
     let validator = "cp0";
@@ -65,8 +66,7 @@ fn test_rpc_single_shard_tracking() {
             config.gc.gc_num_epochs_to_keep = GC_NUM_EPOCHS_TO_KEEP;
             config.tracked_shards_config = TrackedShardsConfig::Shards(tracked_shards.clone());
         })
-        .build()
-        .warmup();
+        .build();
 
     let num_blocks_to_wait = EPOCH_LENGTH * (GC_NUM_EPOCHS_TO_KEEP + 1);
     env.test_loop.run_for(Duration::seconds(num_blocks_to_wait as i64));
@@ -77,8 +77,6 @@ fn test_rpc_single_shard_tracking() {
 
     assert_old_chunks_are_cleared(chain_store, &tracked_shards_set);
     assert_new_chunks_exist(chain_store, &tracked_shards_set);
-
-    env.shutdown_and_drain_remaining_events(Duration::seconds(10));
 }
 
 /// Tests that an archival node tracking a parent shard correctly tracks its children after resharding.
@@ -141,8 +139,7 @@ fn test_archival_single_shard_tracking_when_resharding() {
             config.tracked_shards_config =
                 TrackedShardsConfig::Shards(initial_tracked_shards.clone());
         })
-        .build()
-        .warmup();
+        .build();
 
     let client_handle = env.node_datas[archival_client_index].client_sender.actor_handle();
     let chain_store = env.test_loop.data.get(&client_handle).client.chain.chain_store.clone();
@@ -172,8 +169,6 @@ fn test_archival_single_shard_tracking_when_resharding() {
     assert_old_chunks_are_cleared(&chain_store, &expected_stored_shard_uids);
     // New chunks should no longer be produced for the parent shard.
     assert_new_chunks_exist(&chain_store, &shards_tracked_after_resharding);
-
-    env.shutdown_and_drain_remaining_events(Duration::seconds(10));
 }
 
 fn assert_old_chunks_are_cleared(

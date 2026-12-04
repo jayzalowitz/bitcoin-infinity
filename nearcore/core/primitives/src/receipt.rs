@@ -8,8 +8,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use itertools::Itertools;
 use near_crypto::{KeyType, PublicKey};
 use near_fmt::AbbrBytes;
-use near_primitives_core::types::{Gas, ProtocolVersion};
-use near_primitives_core::version::ProtocolFeature;
+use near_primitives_core::types::Gas;
 use near_schema_checker_lib::ProtocolSchema;
 use serde_with::base64::Base64;
 use serde_with::serde_as;
@@ -389,7 +388,7 @@ impl Receipt {
         &receipt.receipt
     }
 
-    pub fn versioned_receipt(&self) -> VersionedReceiptEnum {
+    pub fn versioned_receipt(&self) -> VersionedReceiptEnum<'_> {
         let Receipt::V0(receipt) = self;
         VersionedReceiptEnum::from(&receipt.receipt)
     }
@@ -450,15 +449,16 @@ impl Receipt {
                 if shard_layout.shard_ids().contains(&target_shard) {
                     target_shard
                 } else {
-                    let Some(children_shards) = shard_layout.get_children_shards_ids(target_shard)
+                    // The target shard may be from an arbitrarily old layout (the receipt could
+                    // have been delayed across multiple resharding events). resolve_to_current_shard
+                    // will find a shard descendant in the current layout.
+                    let Some(current_shard) = shard_layout.resolve_to_current_shard(target_shard)
                     else {
                         return Err(EpochError::ShardingError(format!(
-                            "Shard {target_shard} does not exist in the parent shard layout",
+                            "Shard {target_shard} does not exist in the shard layout or its split history",
                         )));
                     };
-                    // It is enough to send the receipt to the first child shard, it will be forwarded
-                    // to the rest of the children as part the receipt processing logic
-                    children_shards[0]
+                    current_shard
                 }
             }
         };
@@ -470,15 +470,21 @@ impl Receipt {
     /// The expectation is that applying an instant receipt is a quick operation (e.g. setting a few values in the state).
     /// Instant receipts generally shouldn't emit new instant receipts, as it could lead to
     /// infinitely many receipts being executed in a single chunk.
-    pub fn is_instant_receipt(&self, protocol_version: ProtocolVersion) -> bool {
+    pub fn is_instant_receipt(&self) -> bool {
         match self.versioned_receipt() {
             VersionedReceiptEnum::PromiseYield(_) => {
                 // PromiseYield receipts are instant receipts.
                 // Applying a PromiseYield receipt is one trie write, it's okay to make it an instant receipt.
-                ProtocolFeature::InstantPromiseYield.enabled(protocol_version)
+                true
             }
-            VersionedReceiptEnum::Action(_)
-            | VersionedReceiptEnum::Data(_)
+            VersionedReceiptEnum::Action(action_receipt) => {
+                // Action receipts containing a single DeleteAccount action and no input
+                // promises are instant receipts.
+                // Deleting an account is a quick trie operation, it's okay to make it instant.
+                matches!(action_receipt.actions(), [Action::DeleteAccount(_)])
+                    && action_receipt.input_data_ids().is_empty()
+            }
+            VersionedReceiptEnum::Data(_)
             | VersionedReceiptEnum::PromiseResume(_)
             | VersionedReceiptEnum::GlobalContractDistribution(_) => false,
         }
@@ -878,13 +884,8 @@ impl GlobalContractDistributionReceipt {
         already_delivered_shards: Vec<ShardId>,
         code: Arc<[u8]>,
         nonce: u64,
-        protocol_version: ProtocolVersion,
     ) -> Self {
-        if ProtocolFeature::GlobalContractDistributionNonce.enabled(protocol_version) {
-            Self::new_v2(id, target_shard, already_delivered_shards, code, nonce)
-        } else {
-            Self::new_v1(id, target_shard, already_delivered_shards, code)
-        }
+        Self::new_v2(id, target_shard, already_delivered_shards, code, nonce)
     }
 
     pub fn new_v1(
@@ -1284,14 +1285,67 @@ mod tests {
             assert_eq!(receipt_or_state_stored_receipt, deserialized_receipt);
         }
     }
+
+    #[test]
+    fn receipt_to_tx_info_borsh_roundtrip_from_transaction() {
+        let info = ReceiptToTxInfo::V1(ReceiptToTxInfoV1 {
+            origin: ReceiptOrigin::FromTransaction(ReceiptOriginTransaction {
+                tx_hash: CryptoHash::hash_bytes(b"tx"),
+                sender_account_id: "alice.near".parse().unwrap(),
+            }),
+            receiver_account_id: "bob.near".parse().unwrap(),
+            shard_id: ShardId::new(0),
+        });
+        let bytes = borsh::to_vec(&info).unwrap();
+        let decoded: ReceiptToTxInfo = borsh::from_slice(&bytes).unwrap();
+        assert_eq!(info, decoded);
+    }
+
+    #[test]
+    fn receipt_to_tx_info_borsh_roundtrip_from_receipt() {
+        let info = ReceiptToTxInfo::V1(ReceiptToTxInfoV1 {
+            origin: ReceiptOrigin::FromReceipt(ReceiptOriginReceipt {
+                parent_receipt_id: CryptoHash::hash_bytes(b"parent"),
+                parent_predecessor_id: "alice.near".parse().unwrap(),
+            }),
+            receiver_account_id: "contract.near".parse().unwrap(),
+            shard_id: ShardId::new(1),
+        });
+        let bytes = borsh::to_vec(&info).unwrap();
+        let decoded: ReceiptToTxInfo = borsh::from_slice(&bytes).unwrap();
+        assert_eq!(info, decoded);
+    }
 }
 
 /// Source of a processed receipt, used to track how a receipt was applied.
+///
+/// Stored in `DBCol::ProcessedReceiptIds` (local-only, not part of consensus).
+/// Adding new variants is safe for protocol but may cause deserialization
+/// failures if the node rolls back to an older binary. Recovery via epoch sync.
 #[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
 pub enum ReceiptSource {
-    Local,
-    Delayed,
-    Instant,
+    Local = 0,
+    Delayed = 1,
+    Instant = 2,
+    /// Marker for receipt IDs that only need their `ReceiptToTx` index entry
+    /// garbage-collected. Used for receipts whose `ReceiptToTx` mapping was saved
+    /// on the source shard but that don't appear in `OutcomeIds` (e.g. data
+    /// receipts, PromiseResume, cross-shard receipts on a source-only node,
+    /// GlobalContractDistribution receipts).
+    ReceiptToTxGc = 3,
+}
+
+impl ReceiptSource {
+    /// Whether an entry tagged with this source records a receipt the chunk processed,
+    /// rather than an index entry to garbage-collect.
+    pub fn has_receipt_body(&self) -> bool {
+        match self {
+            ReceiptSource::Local | ReceiptSource::Delayed | ReceiptSource::Instant => true,
+            ReceiptSource::ReceiptToTxGc => false,
+        }
+    }
 }
 
 /// A processed receipt together with its source. Runtime-only struct, not serialized to DB.
@@ -1303,8 +1357,10 @@ pub struct ProcessedReceipt {
 
 /// Lightweight metadata about a processed receipt, stored instead of the full receipt.
 #[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
 pub enum ProcessedReceiptMetadata {
-    V0(ProcessedReceiptMetadataV0),
+    V0(ProcessedReceiptMetadataV0) = 0,
 }
 
 impl ProcessedReceiptMetadata {
@@ -1329,4 +1385,44 @@ impl ProcessedReceiptMetadata {
 pub struct ProcessedReceiptMetadataV0 {
     pub receipt_id: CryptoHash,
     pub source: ReceiptSource,
+}
+
+/// Describes the origin of a receipt: either created directly from a transaction,
+/// or spawned as a child of another receipt.
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum ReceiptOrigin {
+    FromTransaction(ReceiptOriginTransaction) = 0,
+    FromReceipt(ReceiptOriginReceipt) = 1,
+}
+
+/// A receipt that was created directly from a signed transaction.
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+pub struct ReceiptOriginTransaction {
+    pub tx_hash: CryptoHash,
+    pub sender_account_id: AccountId,
+}
+
+/// A receipt that was spawned as a child of another receipt.
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+pub struct ReceiptOriginReceipt {
+    pub parent_receipt_id: CryptoHash,
+    pub parent_predecessor_id: AccountId,
+}
+
+/// Versioned mapping from receipt_id to its origin information.
+/// Stored in `DBCol::ReceiptToTx` to enable reverse lookups from receipt to originating transaction.
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum ReceiptToTxInfo {
+    V1(ReceiptToTxInfoV1) = 0,
+}
+
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, ProtocolSchema)]
+pub struct ReceiptToTxInfoV1 {
+    pub origin: ReceiptOrigin,
+    pub receiver_account_id: AccountId,
+    pub shard_id: ShardId,
 }

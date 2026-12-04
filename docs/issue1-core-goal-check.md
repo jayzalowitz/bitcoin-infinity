@@ -1,13 +1,13 @@
 # Issue #1 Core-Goal Check
 
-This guide documents the targeted verification command for [issue #1](https://github.com/infinitoshi/near-bit/issues/1) launch-critical goals.
+This guide documents the targeted verification command for [issue #1](https://github.com/jayzalowitz/bitcoin-infinity/issues/1) launch-critical goals.
 
 ## Purpose
 
 `check_issue1_core_goals.sh` runs the two suites that directly validate:
 
 1. Bitcoin addresses accepted as account IDs
-2. Patoshi reassignment and genesis-tooling integrity
+2. Patoshi CSV import, preservation of the original snapshot addresses and allocations, and genesis-tooling integrity
 
 ## Command
 

@@ -2,25 +2,9 @@ use crate::DBCol;
 use crate::trie::{
     DEFAULT_SHARD_CACHE_DELETIONS_QUEUE_CAPACITY, DEFAULT_SHARD_CACHE_TOTAL_SIZE_LIMIT,
 };
-use near_primitives::chains::MAINNET;
-use near_primitives::epoch_manager::EpochConfigStore;
-use near_primitives::shard_layout::{ShardLayout, ShardUId};
-use near_primitives::types::AccountId;
-use near_primitives::version::{MIN_SUPPORTED_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use near_primitives::shard_layout::ShardUId;
 use near_time::Duration;
-use std::{collections::HashMap, str::FromStr};
-
-// known cache access patterns per prominent contract account
-// used to derive config `per_account_max_bytes`
-const PER_ACCOUNT_CACHE_SIZE: &[(&'static str, bytesize::ByteSize)] = &[
-    // aurora has its dedicated shard and it had very few cache misses even with
-    // cache size of only 50MB
-    ("aurora", bytesize::ByteSize::mb(50)),
-    // size was chosen by the estimation of the largest contract (token.sweat) storage size
-    // we are aware as of 23/08/2022
-    // Note: on >= 1.34 nearcore version use 1gb if you have minimal hardware
-    ("token.sweat", bytesize::ByteSize::gb(3)),
-];
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -113,8 +97,6 @@ pub struct StoreConfig {
     #[serde(skip_serializing_if = "MigrationSnapshot::is_default")]
     pub migration_snapshot: MigrationSnapshot,
 
-    pub state_snapshot_config: StateSnapshotConfig,
-
     #[serde(skip_serializing_if = "RocksDbConfig::is_default")]
     pub rocksdb: RocksDbConfig,
 }
@@ -124,31 +106,6 @@ impl StoreConfig {
     pub fn state_snapshot_store_config() -> Self {
         Self::default()
     }
-
-    pub fn enable_state_snapshot(&mut self) {
-        self.state_snapshot_config.state_snapshot_type = StateSnapshotType::Enabled;
-    }
-
-    pub fn disable_state_snapshot(&mut self) {
-        self.state_snapshot_config.state_snapshot_type = StateSnapshotType::Disabled;
-    }
-}
-
-/// Config used to control state snapshot creation. This is used for state sync and resharding.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct StateSnapshotConfig {
-    pub state_snapshot_type: StateSnapshotType,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub enum StateSnapshotType {
-    /// This is the "enabled" option where we create a snapshot at the beginning of every epoch.
-    #[default]
-    #[serde(alias = "EveryEpoch")] // TODO: Remove after 2.8 release
-    Enabled,
-    #[serde(alias = "ForReshardingOnly")] // TODO: Remove after 2.8 release
-    Disabled,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -159,7 +116,7 @@ pub enum MigrationSnapshot {
 }
 
 /// Mode in which to open the storage.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Mode {
     /// Open an existing database in read-only mode.  Fail if it doesn’t exist.
     ReadOnly,
@@ -205,32 +162,6 @@ impl StoreConfig {
             _ => bytesize::ByteSize::mib(32),
         }
     }
-
-    fn default_per_shard_max_bytes() -> HashMap<ShardUId, bytesize::ByteSize> {
-        let epoch_config_store = EpochConfigStore::for_chain_id(MAINNET, None).unwrap();
-        let mut shard_layouts: Vec<ShardLayout> = Vec::new();
-
-        // MIN_SUPPORTED_PROTOCOL_VERSION to ensure cache limits for old shard layout are included.
-        for protocol_version in MIN_SUPPORTED_PROTOCOL_VERSION..=PROTOCOL_VERSION {
-            let epoch_config = epoch_config_store.get_config(protocol_version);
-            let shard_layout = epoch_config.static_shard_layout().clone();
-            // O(n) is fine as list is short
-            if !shard_layouts.contains(&shard_layout) {
-                shard_layouts.push(shard_layout);
-            }
-        }
-
-        let mut per_shard_max_bytes: HashMap<ShardUId, bytesize::ByteSize> = HashMap::new();
-        for (account_id, bytes) in PER_ACCOUNT_CACHE_SIZE {
-            let account_id = AccountId::from_str(account_id)
-                .expect("the hardcoded account id should guarantee to be valid");
-            for shard_layout in &shard_layouts {
-                let shard_uid = shard_layout.account_id_to_shard_uid(&account_id);
-                per_shard_max_bytes.insert(shard_uid, *bytes);
-            }
-        }
-        per_shard_max_bytes
-    }
 }
 
 impl Default for StoreConfig {
@@ -268,7 +199,7 @@ impl Default for StoreConfig {
 
             trie_cache: TrieCacheConfig {
                 default_max_bytes: bytesize::ByteSize::mb(500),
-                per_shard_max_bytes: Self::default_per_shard_max_bytes(),
+                per_shard_max_bytes: Default::default(),
                 shard_cache_deletions_queue_capacity: DEFAULT_SHARD_CACHE_DELETIONS_QUEUE_CAPACITY,
             },
 
@@ -306,8 +237,6 @@ impl Default for StoreConfig {
             load_memtries_for_tracked_shards: false,
 
             migration_snapshot: Default::default(),
-
-            state_snapshot_config: Default::default(),
 
             rocksdb: Default::default(),
         }
@@ -380,12 +309,6 @@ pub struct SplitStorageConfig {
     #[serde(default = "default_enable_split_storage_view_client")]
     pub enable_split_storage_view_client: bool,
 
-    #[serde(default = "default_cold_store_initial_migration_batch_size")]
-    pub cold_store_initial_migration_batch_size: usize,
-    #[serde(default = "default_cold_store_initial_migration_loop_sleep_duration")]
-    #[serde(with = "near_time::serde_duration_as_std")]
-    pub cold_store_initial_migration_loop_sleep_duration: Duration,
-
     #[serde(default = "default_cold_store_loop_sleep_duration")]
     #[serde(with = "near_time::serde_duration_as_std")]
     pub cold_store_loop_sleep_duration: Duration,
@@ -398,10 +321,6 @@ impl Default for SplitStorageConfig {
     fn default() -> Self {
         SplitStorageConfig {
             enable_split_storage_view_client: default_enable_split_storage_view_client(),
-            cold_store_initial_migration_batch_size:
-                default_cold_store_initial_migration_batch_size(),
-            cold_store_initial_migration_loop_sleep_duration:
-                default_cold_store_initial_migration_loop_sleep_duration(),
             cold_store_loop_sleep_duration: default_cold_store_loop_sleep_duration(),
             num_cold_store_read_threads: default_num_cold_store_read_threads(),
         }
@@ -410,14 +329,6 @@ impl Default for SplitStorageConfig {
 
 fn default_enable_split_storage_view_client() -> bool {
     false
-}
-
-fn default_cold_store_initial_migration_batch_size() -> usize {
-    500_000_000
-}
-
-fn default_cold_store_initial_migration_loop_sleep_duration() -> Duration {
-    Duration::seconds(30)
 }
 
 fn default_num_cold_store_read_threads() -> usize {
@@ -472,6 +383,46 @@ pub struct RocksDbConfig {
     #[serde(default)]
     pub parallelism: Option<i32>,
 
+    /// Use direct I/O (`O_DIRECT`) for SST writes during flush and compaction.
+    ///
+    /// Keeps compaction traffic out of the page cache. If unset, defaults to
+    /// `true` for the cold store (large, append-only, typically on slow disks)
+    /// and `false` for the hot store, where freshly written data is read back
+    /// soon and benefits from the page cache. Requires a filesystem that
+    /// supports `O_DIRECT` (ext4, xfs); on tmpfs and some others the first
+    /// flush fails, in which case set this to `false` explicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_direct_io_for_flush_and_compaction: Option<bool>,
+
+    /// Size of the reads RocksDB issues when prefetching compaction input.
+    ///
+    /// This is a DB-level RocksDB option. With direct I/O it is the size of
+    /// each prefetch read and so decides how many requests a compaction keeps
+    /// in flight, which matters on high-latency disks. If unset, defaults to
+    /// 32 MiB for the cold store and RocksDB's default (2 MiB) for the hot
+    /// store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_readahead_size: Option<bytesize::ByteSize>,
+
+    /// Estimated pending compaction bytes above which RocksDB slows down
+    /// writes to a column family (`delayed_write_rate`). 0 disables the limit.
+    ///
+    /// If unset, defaults to 512 GiB for the cold store and RocksDB's default
+    /// (64 GiB) for the hot store. The cold store is append-only with a single
+    /// writer (the cold store loop), and the RocksDB defaults are easily
+    /// exceeded when the engine reshapes its multi-TB LSM, which stalls the
+    /// loop for no benefit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_pending_compaction_bytes_limit: Option<bytesize::ByteSize>,
+
+    /// Estimated pending compaction bytes above which RocksDB stops writes to
+    /// a column family until compaction catches up. 0 disables the limit.
+    ///
+    /// If unset, defaults to 2 TiB for the cold store and RocksDB's default
+    /// (256 GiB) for the hot store. See `soft_pending_compaction_bytes_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_pending_compaction_bytes_limit: Option<bytesize::ByteSize>,
+
     /// Column-family tuning overrides for write-heavy columns.
     ///
     /// Applies to: PartialChunks, State, TrieChanges.
@@ -501,6 +452,10 @@ impl Default for RocksDbConfig {
             max_bytes_for_level_base: default_rocksdb_max_bytes_for_level_base(),
             max_total_wal_size: default_rocksdb_max_total_wal_size(),
             parallelism: None,
+            use_direct_io_for_flush_and_compaction: None,
+            compaction_readahead_size: None,
+            soft_pending_compaction_bytes_limit: None,
+            hard_pending_compaction_bytes_limit: None,
             cf_high_load_overrides: None,
             cf_medium_load_overrides: None,
             cf_low_load_overrides: None,
@@ -591,7 +546,6 @@ define_cf_config_fields! {
         max_subcompactions: u32,
         target_file_size_base: bytesize::ByteSize,
         max_write_buffer_number: i32,
-        compaction_readahead_size: bytesize::ByteSize,
     }
 }
 
@@ -622,7 +576,6 @@ impl RocksDbCfConfig {
             max_subcompactions: 2,
             target_file_size_base: bytesize::ByteSize::mib(128),
             max_write_buffer_number: 8,
-            compaction_readahead_size: bytesize::ByteSize::mib(6),
         }
     }
 
@@ -635,7 +588,6 @@ impl RocksDbCfConfig {
             max_subcompactions: 1,
             target_file_size_base: bytesize::ByteSize::mib(128),
             max_write_buffer_number: 6,
-            compaction_readahead_size: bytesize::ByteSize::mib(4),
         }
     }
 
@@ -648,7 +600,6 @@ impl RocksDbCfConfig {
             max_subcompactions: 1,
             target_file_size_base: bytesize::ByteSize::mib(96),
             max_write_buffer_number: 4,
-            compaction_readahead_size: bytesize::ByteSize::mib(2),
         }
     }
 }
@@ -698,14 +649,14 @@ mod tests {
 
     #[test]
     fn cf_medium_override_fields() {
-        let json = r#"{ "cf_medium_load_overrides": { "max_write_buffer_number": 12, "compaction_readahead_size": 8388608 } }"#;
+        let json = r#"{ "cf_medium_load_overrides": { "max_write_buffer_number": 12, "max_subcompactions": 3 } }"#;
         let cfg: RocksDbConfig = serde_json::from_str(json).unwrap();
 
         // Medium: apply overrides over preset
         let medium_base = RocksDbCfConfig::medium_load_defaults();
         let medium = RocksDbCfConfig::resolve_for_column(crate::DBCol::FlatState, &cfg);
         assert_eq!(medium.max_write_buffer_number, 12);
-        assert_eq!(medium.compaction_readahead_size.as_u64(), 8388608);
+        assert_eq!(medium.max_subcompactions, 3);
         // Another medium default remains intact
         assert_eq!(
             medium.target_file_size_base.as_u64(),

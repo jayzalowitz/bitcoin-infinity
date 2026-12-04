@@ -1,3 +1,4 @@
+use crate::action::UniversalStateInitAction;
 pub use crate::action::{
     Action, AddKeyAction, CreateAccountAction, DeleteAccountAction, DeleteKeyAction,
     DeployContractAction, FunctionCallAction, StakeAction, TransferAction,
@@ -7,10 +8,16 @@ use crate::hash::{CryptoHash, hash};
 use crate::merkle::MerklePath;
 use crate::profile_data_v3::ProfileDataV3;
 use crate::types::{AccountId, Balance, Gas, Nonce};
+use crate::universal_state_init::UniversalStateInit;
+use crate::utils::derive_universal_account_id;
+use bitinfinity_pq::BITCOIN_TX_VERSION;
+pub use bitinfinity_pq::BitcoinAuthorization;
 use borsh::{BorshDeserialize, BorshSerialize};
-use near_crypto::{PublicKey, Signature};
+use near_crypto::{KeyType, PublicKey, PublicKeyHandle, Signature};
 use near_fmt::{AbbrBytes, Slice};
 use near_parameters::RuntimeConfig;
+use near_primitives_core::account::AccountContract;
+use near_primitives_core::account::id::AccountType;
 use near_primitives_core::serialize::{from_base64, to_base64};
 use near_primitives_core::types::{Compute, NonceIndex, ProtocolVersion};
 use near_primitives_core::version::ProtocolFeature;
@@ -46,7 +53,19 @@ pub struct TransactionV0 {
     pub actions: Vec<Action>,
 }
 
-#[derive(BorshSerialize, BorshDeserialize, PartialEq, Eq, Debug, Clone, Copy, ProtocolSchema)]
+#[derive(
+    BorshSerialize,
+    BorshDeserialize,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialEq,
+    Eq,
+    Debug,
+    Clone,
+    Copy,
+    ProtocolSchema,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum TransactionNonce {
     /// Simple nonce without index, used by ordinary access keys
     Nonce { nonce: Nonce },
@@ -78,6 +97,30 @@ impl TransactionNonce {
     }
 }
 
+/// Controls how the transaction nonce is validated against the access key nonce.
+#[derive(
+    BorshSerialize,
+    BorshDeserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    ProtocolSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum NonceMode {
+    /// Any nonce strictly greater than the current access key nonce (default behavior).
+    #[default]
+    Monotonic,
+    /// Nonce must be exactly `ak_nonce + 1` (sequential ordering).
+    Strict,
+}
+
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Eq, Debug, Clone, ProtocolSchema)]
 pub struct TransactionV1 {
     /// An account on which behalf transaction is signed
@@ -95,6 +138,8 @@ pub struct TransactionV1 {
     pub block_hash: CryptoHash,
     /// A list of actions to be applied
     pub actions: Vec<Action>,
+    /// Controls nonce validation mode (monotonic or strict sequential).
+    pub nonce_mode: NonceMode,
 }
 
 impl Transaction {
@@ -109,56 +154,135 @@ impl Transaction {
 pub enum Transaction {
     V0(TransactionV0),
     V1(TransactionV1),
+    V2(TransactionV0, Box<BitcoinAuthorization>),
 }
 
 impl Transaction {
+    pub fn bitcoin_authorization(&self) -> Option<&BitcoinAuthorization> {
+        match self {
+            Self::V2(_, authorization) => Some(authorization),
+            _ => None,
+        }
+    }
+
+    fn verify_bitcoin_authorization(&self) -> bool {
+        match self {
+            Self::V2(tx, authorization) => {
+                let body = borsh::to_vec(tx).expect("serialize Bitcoin transaction body");
+                authorization.verify(&body)
+            }
+            _ => true,
+        }
+    }
+
     pub fn signer_id(&self) -> &AccountId {
         match self {
-            Transaction::V0(tx) => &tx.signer_id,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.signer_id,
             Transaction::V1(tx) => &tx.signer_id,
         }
     }
 
     pub fn receiver_id(&self) -> &AccountId {
         match self {
-            Transaction::V0(tx) => &tx.receiver_id,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.receiver_id,
             Transaction::V1(tx) => &tx.receiver_id,
         }
     }
 
     pub fn public_key(&self) -> &PublicKey {
         match self {
-            Transaction::V0(tx) => &tx.public_key,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.public_key,
             Transaction::V1(tx) => &tx.public_key,
         }
     }
 
     pub fn nonce(&self) -> TransactionNonce {
         match self {
-            Transaction::V0(tx) => TransactionNonce::from_nonce(tx.nonce),
+            Transaction::V0(tx) | Transaction::V2(tx, _) => TransactionNonce::from_nonce(tx.nonce),
             Transaction::V1(tx) => tx.nonce,
         }
     }
 
     pub fn actions(&self) -> &[Action] {
         match self {
-            Transaction::V0(tx) => &tx.actions,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.actions,
             Transaction::V1(tx) => &tx.actions,
         }
     }
 
     pub fn take_actions(self) -> Vec<Action> {
         match self {
-            Transaction::V0(tx) => tx.actions,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => tx.actions,
             Transaction::V1(tx) => tx.actions,
         }
     }
 
     pub fn block_hash(&self) -> &CryptoHash {
         match self {
-            Transaction::V0(tx) => &tx.block_hash,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.block_hash,
             Transaction::V1(tx) => &tx.block_hash,
         }
+    }
+
+    /// Check if this transaction version requires the GasKeys protocol feature to be enabled.
+    pub fn gas_keys_required(&self) -> bool {
+        match self {
+            Transaction::V0(_) | Transaction::V2(_, _) => false,
+            Transaction::V1(_) => true,
+        }
+    }
+
+    pub fn nonce_mode(&self) -> NonceMode {
+        match self {
+            Transaction::V0(_) | Transaction::V2(_, _) => NonceMode::Monotonic,
+            Transaction::V1(tx) => tx.nonce_mode,
+        }
+    }
+
+    /// The state init action which this transaction contains, if it is shaped as
+    /// a self-signed universal account bootstrap.
+    ///
+    /// A `0u` account id is the hash of its state init, and the state init names
+    /// the account's access keys. Therefore, a transaction addressed to that account,
+    /// signed by one of those keys, and carrying the state init itself is authorized
+    /// by the account id alone.
+    ///
+    /// This is only the stateless half of the check. Whether the account exists,
+    /// is still uninitialized, and is at the right nonce is decided against the state.
+    ///
+    /// Deliberately looks only at top-level actions. A `UniversalStateInit`
+    /// nested in a `Delegate` is validated against the *delegate's* receiver
+    /// (see `validate_delegate_action`) and executes in a receipt of its own, so
+    /// it authorizes nothing here.
+    pub fn state_init_bootstrap(&self) -> Option<&UniversalStateInitAction> {
+        // A bootstrap pays from the account's own balance, so it can never be a
+        // gas-key transaction: a gas key is state this account does not have yet.
+        if self.nonce().nonce_index().is_some() {
+            return None;
+        }
+        let account_id = self.signer_id();
+        if account_id != self.receiver_id() {
+            return None;
+        }
+        let handle = PublicKeyHandle::from(self.public_key());
+        self.actions().iter().find_map(|action| {
+            let Action::UniversalStateInit(action) = action else { return None };
+            if derive_universal_account_id(&action.state_init) != *account_id {
+                return None;
+            }
+            // Lenient: a transaction is validated before it is looked at here, and from
+            // `CanonicalUniversalStateInit` on that already rejected a non-canonical state
+            // init. Below it, such a state init is valid and a bootstrap like any other.
+            let state_init = UniversalStateInit::from_raw_lenient(&action.state_init).ok()?;
+            state_init.access_keys().contains(&handle).then_some(&**action)
+        })
+    }
+
+    /// Whether this transaction is shaped as a self-signed universal account
+    /// bootstrap. [`Self::state_init_bootstrap`] is the same check for callers
+    /// that need the action itself.
+    pub fn is_state_init_bootstrap(&self) -> bool {
+        self.state_init_bootstrap().is_some()
     }
 }
 
@@ -170,80 +294,61 @@ impl BorshSerialize for Transaction {
                 BorshSerialize::serialize(&1_u8, writer)?;
                 tx.serialize(writer)?;
             }
+            Transaction::V2(tx, authorization) => {
+                BorshSerialize::serialize(&BITCOIN_TX_VERSION, writer)?;
+                tx.serialize(writer)?;
+                authorization.serialize(writer)?;
+            }
         }
         Ok(())
     }
 }
 
 impl BorshDeserialize for Transaction {
-    /// Deserialize based on the first and second bytes of the stream. For V0, we do backward compatible deserialization by deserializing
-    /// the entire stream into V0. For V1, we consume the first byte and then deserialize the rest.
+    /// The legacy V0 body is untagged. V1 carries its upstream tag and body;
+    /// V2 uses its own tag followed by a V0 body and Bitcoin authorization.
     fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
+        // Read the first two bytes in order to discriminate between V0 and V1.
+        //
+        // The first field in `TransactionV0` is an `AccountId` whose borsh encoding starts with
+        // a 4-byte little-endian length. Since an AccountId is at most 64 bytes, the second byte
+        // of the length is always 0.
+        //
+        // `TransactionV1` is prefixed with a 1_u8 tag byte followed by the borsh-encoded
+        // `TransactionV1` struct, whose first field is also an `AccountId` with nonzero length,
+        // making the second byte nonzero.
+        //
+        // V2 uses the same prefix layout as V1, with a distinct version byte.
+        // The second byte is zero only for an untagged V0 transaction.
         let u1 = u8::deserialize_reader(reader)?;
         let u2 = u8::deserialize_reader(reader)?;
-        let u3 = u8::deserialize_reader(reader)?;
-        let u4 = u8::deserialize_reader(reader)?;
-        // This is a ridiculous hackery: because the first field in `TransactionV0` is an `AccountId`
-        // and an account id is at most 64 bytes, for all valid `TransactionV0` the second byte must be 0
-        // because of the little endian encoding of the length of the account id.
-        // On the other hand, for `TransactionV1`, since the first byte is 1 and an account id must have nonzero
-        // length, so the second byte must not be zero. Therefore, we can distinguish between the two versions
-        // by looking at the second byte.
-
-        let read_signer_id = |buf: [u8; 4], reader: &mut R| -> std::io::Result<AccountId> {
-            let str_len = u32::from_le_bytes(buf);
-            if str_len > AccountId::MAX_LEN as u32 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!(
-                        "AccountId length {} exceeds maximum length {}",
-                        str_len,
-                        AccountId::MAX_LEN
-                    ),
-                ));
-            }
-            let mut str_vec = Vec::with_capacity(str_len as usize);
-            for _ in 0..str_len {
-                str_vec.push(u8::deserialize_reader(reader)?);
-            }
-            AccountId::try_from(String::from_utf8(str_vec).map_err(|_| {
-                Error::new(ErrorKind::InvalidData, "Failed to parse AccountId from bytes")
-            })?)
-            .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))
-        };
 
         if u2 == 0 {
-            let signer_id = read_signer_id([u1, u2, u3, u4], reader)?;
-            let public_key = PublicKey::deserialize_reader(reader)?;
-            let nonce = Nonce::deserialize_reader(reader)?;
-            let receiver_id = AccountId::deserialize_reader(reader)?;
-            let block_hash = CryptoHash::deserialize_reader(reader)?;
-            let actions = Vec::<Action>::deserialize_reader(reader)?;
-            Ok(Transaction::V0(TransactionV0 {
-                signer_id,
-                public_key,
-                nonce,
-                receiver_id,
-                block_hash,
-                actions,
-            }))
-        } else {
-            let u5 = u8::deserialize_reader(reader)?;
-            let signer_id = read_signer_id([u2, u3, u4, u5], reader)?;
-            let public_key = PublicKey::deserialize_reader(reader)?;
-            let nonce = TransactionNonce::deserialize_reader(reader)?;
-            let receiver_id = AccountId::deserialize_reader(reader)?;
-            let block_hash = CryptoHash::deserialize_reader(reader)?;
-            let actions = Vec::<Action>::deserialize_reader(reader)?;
-            Ok(Transaction::V1(TransactionV1 {
-                signer_id,
-                public_key,
-                nonce,
-                receiver_id,
-                block_hash,
-                actions,
-            }))
+            // V0: put both bytes back and deserialize TransactionV0.
+            let prefix = [u1, u2];
+            let mut reader = prefix.chain(reader);
+            let tx = TransactionV0::deserialize_reader(&mut reader)?;
+            return Ok(Transaction::V0(tx));
         }
+
+        if u1 == 1 {
+            // V1: u1 is the version tag, u2 is the first byte of TransactionV1.
+            // Put u2 back and deserialize TransactionV1.
+            let prefix = [u2];
+            let mut reader = prefix.chain(reader);
+            let tx = TransactionV1::deserialize_reader(&mut reader)?;
+            return Ok(Transaction::V1(tx));
+        }
+
+        if u1 == BITCOIN_TX_VERSION {
+            let prefix = [u2];
+            let mut reader = prefix.chain(reader);
+            let body = TransactionV0::deserialize_reader(&mut reader)?;
+            let authorization = BitcoinAuthorization::deserialize_reader(&mut reader)?;
+            return Ok(Transaction::V2(body, Box::new(authorization)));
+        }
+
+        Err(Error::new(ErrorKind::InvalidData, format!("invalid transaction version tag: {}", u1)))
     }
 }
 
@@ -269,6 +374,7 @@ impl ValidatedTransaction {
         if !signed_tx
             .signature
             .verify(signed_tx.get_hash().as_ref(), signed_tx.transaction.public_key())
+            || !signed_tx.transaction.verify_bitcoin_authorization()
         {
             return Err((InvalidTxError::InvalidSignature, signed_tx));
         }
@@ -283,11 +389,46 @@ impl ValidatedTransaction {
         protocol_version: ProtocolVersion,
     ) -> Result<(), InvalidTxError> {
         if !ProtocolFeature::GasKeys.enabled(protocol_version)
-            && matches!(signed_tx.transaction, Transaction::V1(_))
+            && signed_tx.transaction.gas_keys_required()
         {
             return Err(InvalidTxError::InvalidTransactionVersion);
         }
-        let tx_size = signed_tx.get_size();
+        if signed_tx.transaction.nonce_mode() == NonceMode::Strict
+            && !ProtocolFeature::StrictNonce.enabled(protocol_version)
+        {
+            return Err(InvalidTxError::InvalidTransactionVersion);
+        }
+        // Reject ML-DSA-65 transactions on pre-PostQuantumSignatures protocol
+        // versions. The signature/pubkey types parse via Borsh unconditionally
+        // (so pre-existing state remains readable), but the gate at this layer
+        // ensures no PQ key is ever accepted into state on an old protocol.
+        //
+        // Centralized here (rather than scattered across per-action validators)
+        // so the exhaustive `Action` match in
+        // `Action::post_quantum_signatures_required` forces every future
+        // action variant to make an explicit decision at compile time.
+        if !ProtocolFeature::PostQuantumSignatures.enabled(protocol_version)
+            && signed_tx.post_quantum_signatures_required()
+        {
+            return Err(InvalidTxError::InvalidTransactionVersion);
+        }
+        if let Transaction::V2(body, _) = &signed_tx.transaction {
+            if !ProtocolFeature::BitcoinPostQuantum.enabled(protocol_version)
+                || body.signer_id.get_account_type() != AccountType::BtcImplicitAccount
+                || !matches!(
+                    (&body.public_key, &signed_tx.signature),
+                    (PublicKey::SECP256K1(_), Signature::SECP256K1(_))
+                )
+            {
+                return Err(InvalidTxError::InvalidTransactionVersion);
+            }
+        }
+        if !ProtocolFeature::BitcoinPostQuantum.enabled(protocol_version)
+            && signed_tx.hybrid_signatures_required()
+        {
+            return Err(InvalidTxError::InvalidTransactionVersion);
+        }
+        let tx_size = signed_tx.size_for_limits(protocol_version);
         let max_tx_size = config.wasm_config.limit_config.max_transaction_size;
         if tx_size > max_tx_size {
             return Err(InvalidTxError::TransactionSizeExceeded {
@@ -326,6 +467,16 @@ impl ValidatedTransaction {
         self.0.get_size()
     }
 
+    /// See [`SignedTransaction::wire_size`].
+    pub fn wire_size(&self) -> u64 {
+        self.0.wire_size()
+    }
+
+    /// See [`SignedTransaction::size_for_limits`].
+    pub fn size_for_limits(&self, protocol_version: ProtocolVersion) -> u64 {
+        self.0.size_for_limits(protocol_version)
+    }
+
     pub fn signer_id(&self) -> &AccountId {
         self.to_tx().signer_id()
     }
@@ -344,6 +495,10 @@ impl ValidatedTransaction {
 
     pub fn actions(&self) -> &[Action] {
         self.to_tx().actions()
+    }
+
+    pub fn nonce_mode(&self) -> NonceMode {
+        self.to_tx().nonce_mode()
     }
 }
 
@@ -382,6 +537,48 @@ impl SignedTransaction {
 
     pub fn get_size(&self) -> u64 {
         self.size
+    }
+
+    /// Full borsh-serialized size of the signed transaction, including the
+    /// signature.
+    ///
+    /// [`Self::get_size`] counts only the inner `Transaction` body, omitting
+    /// the signature - ~65 B for ed25519 but up to ~3.3 KiB for ML-DSA-65.
+    /// Use this where the true on-wire / in-witness size matters.
+    pub fn wire_size(&self) -> u64 {
+        let signature_size =
+            borsh::object_length(&self.signature).expect("borsh signature length") as u64;
+        self.size + signature_size
+    }
+
+    /// Transaction size charged against the `max_transaction_size` and
+    /// `combined_transactions_size_limit` gates: [`Self::wire_size`] from
+    /// [`ProtocolFeature::PostQuantumSignatures`] onward, else the legacy
+    /// [`Self::get_size`]. Version-gated to keep chunk production deterministic.
+    pub fn size_for_limits(&self, protocol_version: ProtocolVersion) -> u64 {
+        if ProtocolFeature::PostQuantumSignatures.enabled(protocol_version) {
+            self.wire_size()
+        } else {
+            self.get_size()
+        }
+    }
+
+    /// Returns `true` if this transaction carries any post-quantum key
+    /// material - its signer pubkey, its signature, or anywhere inside
+    /// one of its actions (including a nested `Delegate` action).
+    ///
+    /// Used to decide whether the `PostQuantumSignatures` protocol
+    /// feature must be enabled before admitting the transaction.
+    pub fn post_quantum_signatures_required(&self) -> bool {
+        self.transaction.public_key().key_type().is_post_quantum()
+            || self.signature.key_type().is_post_quantum()
+            || self.transaction.actions().iter().any(Action::post_quantum_signatures_required)
+    }
+
+    fn hybrid_signatures_required(&self) -> bool {
+        self.transaction.public_key().key_type() == KeyType::Ed25519MlDsa65
+            || self.signature.key_type() == KeyType::Ed25519MlDsa65
+            || self.transaction.actions().iter().any(Action::hybrid_signatures_required)
     }
 }
 
@@ -579,6 +776,26 @@ pub enum ExecutionMetadata {
     V2(crate::profile_data_v2::ProfileDataV2) = 1,
     /// V3: With ProfileData by gas parameters
     V3(Box<ProfileDataV3>) = 2,
+    /// V4: With ProfileData by gas parameters and the contract attached to
+    /// the receiver account at the time each action ran. Lets consumers
+    /// distinguish receiver from contract source (e.g. global contracts) and
+    /// see what code an account had even on receipts that did not invoke a
+    /// `FunctionCall`.
+    V4(Box<ExecutionMetadataV4>) = 3,
+}
+
+#[derive(
+    BorshSerialize, BorshDeserialize, PartialEq, Clone, Eq, Debug, Default, ProtocolSchema,
+)]
+pub struct ExecutionMetadataV4 {
+    pub profile: ProfileDataV3,
+    /// One entry per action in the receipt: the contract attached to the
+    /// receiver account immediately before that action ran. Captured for
+    /// every action kind, including ones that don't execute a contract;
+    /// `AccountContract::None` when the account did not yet exist (e.g. the
+    /// `CreateAccount` action that materialized it). Order matches the
+    /// receipt's `actions` vector.
+    pub contracts: Vec<AccountContract>,
 }
 
 impl fmt::Debug for ExecutionOutcome {
@@ -664,7 +881,8 @@ pub fn verify_transaction_signature(
 ) -> bool {
     let hash = transaction.get_hash();
     let hash = hash.as_ref();
-    public_keys.iter().any(|key| transaction.signature.verify(hash, key))
+    transaction.transaction.verify_bitcoin_authorization()
+        && public_keys.iter().any(|key| transaction.signature.verify(hash, key))
 }
 
 /// A more compact struct, just for storage.
@@ -677,9 +895,13 @@ pub struct ExecutionOutcomeWithProof {
 mod tests {
     use super::*;
     use crate::account::{AccessKey, AccessKeyPermission, FunctionCallPermission};
+    use crate::universal_state_init::UniversalStateInitV1;
     use borsh::BorshDeserialize;
+    use near_crypto::SecretKey;
     use near_crypto::{InMemorySigner, KeyType, Signature, Signer};
     use near_primitives::types::Gas;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::slice::from_ref;
 
     #[test]
     fn test_verify_transaction() {
@@ -785,6 +1007,7 @@ mod tests {
                     beneficiary_id: "123".parse().unwrap(),
                 }),
             ],
+            nonce_mode: NonceMode::Monotonic,
         }
     }
 
@@ -817,21 +1040,79 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_invalid_account_id_length() {
-        // Create a serialized transaction with an invalid account ID length
+    fn bitcoin_v2_round_trips_and_requires_v90() {
+        use bitinfinity_pq::{BitcoinAuthorizationKind, SigningKey};
+
+        let classical_key = SecretKey::from_seed(KeyType::SECP256K1, "bitcoin v2 signer");
+        let mut body = create_transaction_v0();
+        body.signer_id = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
+        body.public_key = classical_key.public_key();
+        body.actions.clear();
+        let body_bytes = borsh::to_vec(&body).unwrap();
+        let authorization = BitcoinAuthorization::signed(
+            BitcoinAuthorizationKind::Enroll,
+            &body_bytes,
+            &SigningKey::from_seed(&[7; 32]),
+            None,
+        )
+        .unwrap();
+        let transaction = Transaction::V2(body, Box::new(authorization));
+        let bytes = borsh::to_vec(&transaction).unwrap();
+        assert_eq!(bytes[0], BITCOIN_TX_VERSION);
+        assert_eq!(&bytes[1..1 + body_bytes.len()], body_bytes.as_slice());
+        let decoded = Transaction::try_from_slice(&bytes).unwrap();
+        assert_eq!(decoded, transaction);
+        assert!(decoded.verify_bitcoin_authorization());
+
+        let signature = classical_key.sign(decoded.get_hash_and_size().0.as_ref());
+        let signed = SignedTransaction::new(signature, decoded);
+        let config = RuntimeConfig::test();
+        for version in 84..90 {
+            assert!(matches!(
+                ValidatedTransaction::check_valid_for_config(&config, &signed, version),
+                Err(InvalidTxError::InvalidTransactionVersion)
+            ));
+        }
+        ValidatedTransaction::new(&config, signed, 90).unwrap();
+    }
+
+    #[test]
+    fn test_deserialize_invalid_account_id() {
+        // Create a serialized V0 transaction with an invalid account ID (all null bytes).
+        // The first 4 bytes are the little-endian length of the account ID string.
         let mut serialized_tx = vec![];
-        // Version byte for V0
-        serialized_tx.push(0u8);
-        // Invalid length (e.g., 100 which exceeds MAX_LEN of 64)
-        serialized_tx.extend_from_slice(&100u32.to_le_bytes());
-        // The rest of the fields can be empty or default for this test
-        serialized_tx.extend_from_slice(&[0u8; 100]); // Placeholder bytes
+        serialized_tx.extend_from_slice(&10u32.to_le_bytes());
+        serialized_tx.extend_from_slice(&[0u8; 10]); // Placeholder bytes
 
         let result = Transaction::try_from_slice(&serialized_tx);
-        assert!(result.is_err());
-        let err = result.err().unwrap();
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("the Account ID contains an invalid character"));
+    }
+
+    #[test]
+    fn test_deserialize_invalid_account_id_length() {
+        // Create a serialized V0 transaction with an account ID length exceeding the maximum.
+        // The first 4 bytes are the little-endian length of the account ID string.
+        let mut serialized_tx = vec![];
+        serialized_tx.extend_from_slice(&100u32.to_le_bytes()); // 100 > AccountId::MAX_LEN (64)
+        serialized_tx.extend_from_slice(&[b'a'; 100]); // Placeholder bytes
+
+        let result = Transaction::try_from_slice(&serialized_tx);
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("the Account ID is too long"));
+    }
+
+    #[test]
+    fn test_deserialize_invalid_version_tag() {
+        // First byte is 2 (invalid tag), second byte is nonzero (so not V0).
+        let serialized_tx = vec![2, 5, 0, 0, 0, 0, 0, 0];
+
+        let result = Transaction::try_from_slice(&serialized_tx);
+        let err = result.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
-        assert!(err.to_string().contains("exceeds maximum length"));
+        assert!(err.to_string().contains("invalid transaction version tag: 2"));
     }
 
     #[test]
@@ -857,5 +1138,418 @@ mod tests {
             ],
             outcome.to_hashes()
         );
+    }
+
+    /// Build a `SignedTransaction` carrying a single action and signed with
+    /// `signer_key_type`. Used by the post-quantum gate tests below.
+    fn signed_tx_with_action(signer_key_type: KeyType, action: Action) -> SignedTransaction {
+        let signer_id: AccountId = "alice.near".parse().unwrap();
+        let signer: Signer = InMemorySigner::from_random(signer_id.clone(), signer_key_type).into();
+        let transaction = Transaction::V0(TransactionV0 {
+            signer_id,
+            public_key: signer.public_key(),
+            nonce: 1,
+            receiver_id: "bob.near".parse().unwrap(),
+            block_hash: CryptoHash::default(),
+            actions: vec![action],
+        });
+        let hash = transaction.get_hash_and_size().0;
+        SignedTransaction::new(signer.sign(hash.as_ref()), transaction)
+    }
+
+    /// `Action::post_quantum_signatures_required` is `false` for actions
+    /// that carry no key material and `false` for ed25519/secp256k1 actions.
+    #[test]
+    fn test_action_pq_required_classical_actions() {
+        let ed = near_crypto::SecretKey::from_seed(KeyType::ED25519, "k").public_key();
+        let cases: Vec<Action> = vec![
+            Action::CreateAccount(CreateAccountAction {}),
+            Action::DeployContract(DeployContractAction { code: vec![1, 2, 3] }),
+            Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) }),
+            Action::DeleteAccount(DeleteAccountAction {
+                beneficiary_id: "bob.near".parse().unwrap(),
+            }),
+            Action::AddKey(Box::new(AddKeyAction {
+                public_key: ed.clone(),
+                access_key: AccessKey::full_access(),
+            })),
+            Action::DeleteKey(Box::new(DeleteKeyAction { public_key: ed.clone() })),
+            Action::Stake(Box::new(StakeAction {
+                public_key: ed,
+                stake: Balance::from_yoctonear(1),
+            })),
+        ];
+        for action in cases {
+            assert!(
+                !action.post_quantum_signatures_required(),
+                "classical action wrongly flagged as PQ: {action:?}"
+            );
+        }
+    }
+
+    /// `Action::post_quantum_signatures_required` is `true` for every
+    /// pubkey-carrying action variant when the pubkey is ML-DSA-65.
+    #[test]
+    fn test_action_pq_required_ml_dsa_actions() {
+        let pq = near_crypto::SecretKey::from_seed(KeyType::MLDSA65, "k").public_key();
+        let cases: Vec<Action> = vec![
+            Action::AddKey(Box::new(AddKeyAction {
+                public_key: pq.clone(),
+                access_key: AccessKey::full_access(),
+            })),
+            Action::DeleteKey(Box::new(DeleteKeyAction { public_key: pq.clone() })),
+            Action::Stake(Box::new(StakeAction {
+                public_key: pq,
+                stake: Balance::from_yoctonear(1),
+            })),
+        ];
+        for action in cases {
+            assert!(
+                action.post_quantum_signatures_required(),
+                "ML-DSA-65 action missed the PQ check: {action:?}"
+            );
+        }
+    }
+
+    /// Centralized gate in `check_valid_for_config`: a transaction signed
+    /// with an ML-DSA-65 key is rejected pre-feature, accepted post-feature.
+    #[test]
+    fn test_check_valid_for_config_ml_dsa_signer_gated() {
+        let config = RuntimeConfig::test();
+        let signed_tx =
+            signed_tx_with_action(KeyType::MLDSA65, Action::CreateAccount(CreateAccountAction {}));
+
+        let pre = ProtocolFeature::PostQuantumSignatures.protocol_version() - 1;
+        let post = ProtocolFeature::PostQuantumSignatures.protocol_version();
+
+        assert!(matches!(
+            ValidatedTransaction::check_valid_for_config(&config, &signed_tx, pre),
+            Err(InvalidTxError::InvalidTransactionVersion)
+        ));
+        ValidatedTransaction::check_valid_for_config(&config, &signed_tx, post)
+            .expect("ML-DSA-65 signer accepted post-feature");
+    }
+
+    /// Centralized gate: an ed25519-signed transaction carrying an
+    /// ML-DSA-65 `AddKey` action is rejected pre-feature.
+    #[test]
+    fn test_check_valid_for_config_ml_dsa_in_add_key_gated() {
+        let config = RuntimeConfig::test();
+        let pq_pubkey = near_crypto::SecretKey::from_seed(KeyType::MLDSA65, "victim").public_key();
+        let signed_tx = signed_tx_with_action(
+            KeyType::ED25519,
+            Action::AddKey(Box::new(AddKeyAction {
+                public_key: pq_pubkey,
+                access_key: AccessKey::full_access(),
+            })),
+        );
+        let pre = ProtocolFeature::PostQuantumSignatures.protocol_version() - 1;
+        assert!(matches!(
+            ValidatedTransaction::check_valid_for_config(&config, &signed_tx, pre),
+            Err(InvalidTxError::InvalidTransactionVersion)
+        ));
+    }
+
+    /// Centralized gate: a pure-ed25519 transaction with no ML-DSA-65
+    /// material is unaffected by the PostQuantumSignatures gate.
+    #[test]
+    fn test_check_valid_for_config_ed25519_pre_feature_still_ok() {
+        let config = RuntimeConfig::test();
+        let signed_tx = signed_tx_with_action(
+            KeyType::ED25519,
+            Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) }),
+        );
+        let pre = ProtocolFeature::PostQuantumSignatures.protocol_version() - 1;
+        ValidatedTransaction::check_valid_for_config(&config, &signed_tx, pre)
+            .expect("ed25519 tx unaffected by PQ gate pre-feature");
+    }
+
+    /// An outer ed25519 transaction whose only action is a `Delegate`
+    /// wrapping an inner ML-DSA-65 signer + an inner `AddKey` of a third
+    /// ML-DSA-65 pubkey must be rejected pre-feature: the centralized
+    /// `post_quantum_signatures_required` walks into `SignedDelegateAction`
+    /// and the nested `actions` vec recursively. This is the case the
+    /// per-action gates would have had to remember to handle for both
+    /// `validate_delegate_action` and `validate_add_key_action`.
+    #[test]
+    fn test_check_valid_for_config_ml_dsa_in_delegate_gated() {
+        use crate::action::delegate::{DelegateAction, NonDelegateAction, SignedDelegateAction};
+
+        let config = RuntimeConfig::test();
+
+        // Inner signer (the meta-tx sender) uses ML-DSA-65.
+        let inner_signer: Signer =
+            InMemorySigner::from_random("carol.near".parse().unwrap(), KeyType::MLDSA65).into();
+        // A *separate* ML-DSA-65 pubkey, target of an inner `AddKey`.
+        let inner_target_pq =
+            near_crypto::SecretKey::from_seed(KeyType::MLDSA65, "delegated-add-key").public_key();
+        let inner_add_key = Action::AddKey(Box::new(AddKeyAction {
+            public_key: inner_target_pq,
+            access_key: AccessKey::full_access(),
+        }));
+
+        let delegate_action = DelegateAction {
+            sender_id: "carol.near".parse().unwrap(),
+            receiver_id: "bob.near".parse().unwrap(),
+            actions: vec![NonDelegateAction::try_from(inner_add_key).unwrap()],
+            nonce: 1,
+            max_block_height: 1,
+            public_key: inner_signer.public_key(),
+        };
+        let signed_delegate = SignedDelegateAction::sign(&inner_signer, delegate_action);
+
+        // Outer transaction is signed with a classical ed25519 key, so the
+        // gate must reach into the delegate to find the PQ material.
+        let signed_tx =
+            signed_tx_with_action(KeyType::ED25519, Action::Delegate(Box::new(signed_delegate)));
+
+        let pre = ProtocolFeature::PostQuantumSignatures.protocol_version() - 1;
+        let post = ProtocolFeature::PostQuantumSignatures.protocol_version();
+
+        assert!(
+            matches!(
+                ValidatedTransaction::check_valid_for_config(&config, &signed_tx, pre),
+                Err(InvalidTxError::InvalidTransactionVersion)
+            ),
+            "ML-DSA-65 buried inside a Delegate action must be rejected pre-feature",
+        );
+        ValidatedTransaction::check_valid_for_config(&config, &signed_tx, post)
+            .expect("same transaction must be accepted post-feature");
+    }
+
+    /// `wire_size` equals the full borsh length of the signed transaction
+    /// (body + signature) and exceeds the body-only `get_size` by exactly the
+    /// serialized signature length. For ed25519 that delta is tiny.
+    #[test]
+    fn test_wire_size_counts_signature() {
+        let signed_tx = signed_tx_with_action(
+            KeyType::ED25519,
+            Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) }),
+        );
+        let full_len = borsh::to_vec(&signed_tx).unwrap().len() as u64;
+        assert_eq!(signed_tx.wire_size(), full_len, "wire_size must equal full borsh length");
+        let signature_len = borsh::object_length(&signed_tx.signature).unwrap() as u64;
+        assert_eq!(signed_tx.wire_size(), signed_tx.get_size() + signature_len);
+        assert!(signature_len < 100, "ed25519 signature unexpectedly large: {signature_len}");
+    }
+
+    /// The motivation for the change: an ML-DSA-65 signature is invisible to
+    /// `get_size` but adds ~3.3 KiB that `wire_size` accounts for.
+    #[test]
+    fn test_wire_size_ml_dsa_signature_is_large() {
+        let signed_tx = signed_tx_with_action(
+            KeyType::MLDSA65,
+            Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) }),
+        );
+        assert_eq!(signed_tx.wire_size(), borsh::to_vec(&signed_tx).unwrap().len() as u64);
+        let hidden_by_get_size = signed_tx.wire_size() - signed_tx.get_size();
+        assert!(
+            hidden_by_get_size > 3000,
+            "ML-DSA-65 signature should add >3 KiB beyond get_size, got {hidden_by_get_size}"
+        );
+    }
+
+    /// `size_for_limits` is the body-only size before `PostQuantumSignatures`
+    /// and the full wire size from that version onward.
+    #[test]
+    fn test_size_for_limits_version_gated() {
+        let signed_tx = signed_tx_with_action(
+            KeyType::MLDSA65,
+            Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) }),
+        );
+        let pre = ProtocolFeature::PostQuantumSignatures.protocol_version() - 1;
+        let post = ProtocolFeature::PostQuantumSignatures.protocol_version();
+        assert_eq!(signed_tx.size_for_limits(pre), signed_tx.get_size());
+        assert_eq!(signed_tx.size_for_limits(post), signed_tx.wire_size());
+        assert!(signed_tx.size_for_limits(post) > signed_tx.size_for_limits(pre));
+    }
+
+    fn key(seed: &str, key_type: KeyType) -> PublicKey {
+        SecretKey::from_seed(key_type, seed).public_key()
+    }
+
+    fn state_init_for(keys: &[PublicKey]) -> UniversalStateInit {
+        UniversalStateInit::V1(UniversalStateInitV1 {
+            code: None,
+            data: BTreeMap::new(),
+            access_keys: keys.iter().cloned().map(PublicKeyHandle::from).collect::<BTreeSet<_>>(),
+        })
+    }
+
+    /// A transaction shaped as a self-signed bootstrap: addressed to the id its
+    /// own state init derives to, and signed by one of that state init's keys.
+    fn bootstrap_tx(
+        state_init: &UniversalStateInit,
+        signer: PublicKey,
+        extra_actions: Vec<Action>,
+    ) -> Transaction {
+        let raw = state_init.to_raw();
+        let account_id = derive_universal_account_id(&raw);
+        let mut actions = vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+            state_init: raw,
+            deposit: Balance::ZERO,
+        }))];
+        actions.extend(extra_actions);
+        Transaction::V0(TransactionV0 {
+            signer_id: account_id.clone(),
+            public_key: signer,
+            nonce: 1,
+            receiver_id: account_id,
+            block_hash: CryptoHash::default(),
+            actions,
+        })
+    }
+
+    #[test]
+    fn recognizes_a_self_signed_state_init() {
+        let signer = key("uaid-a", KeyType::ED25519);
+        let state_init = state_init_for(from_ref(&signer));
+        let tx = bootstrap_tx(&state_init, signer, vec![]);
+
+        let found = tx.state_init_bootstrap().expect("state init not found");
+        assert_eq!(found.state_init, state_init.to_raw());
+    }
+
+    /// Batched actions do not change the claim: safety comes from the runtime's
+    /// uninitialized-account guard, not from restricting the action list.
+    #[test]
+    fn extra_actions_do_not_disqualify_the_claim() {
+        let signer = key("uaid-b", KeyType::ED25519);
+        let state_init = state_init_for(from_ref(&signer));
+        let tx = bootstrap_tx(
+            &state_init,
+            signer,
+            vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+        );
+
+        assert!(tx.is_state_init_bootstrap());
+    }
+
+    /// The signing key must be one the account id commits to. Without this, the
+    /// state init bytes are public, so anyone could spend the account's balance.
+    #[test]
+    fn rejects_a_key_the_state_init_does_not_commit_to() {
+        let committed = key("uaid-c", KeyType::ED25519);
+        let outsider = key("uaid-outsider", KeyType::ED25519);
+        let state_init = state_init_for(&[committed]);
+        let tx = bootstrap_tx(&state_init, outsider, vec![]);
+
+        assert!(!tx.is_state_init_bootstrap());
+    }
+
+    /// An ML-DSA-65 handle is a hash of the key, so a naive public-key
+    /// comparison would never match for a post-quantum signer.
+    #[test]
+    fn matches_a_post_quantum_key_on_its_handle() {
+        let signer = key("uaid-pq", KeyType::MLDSA65);
+        let state_init = state_init_for(from_ref(&signer));
+        let tx = bootstrap_tx(&state_init, signer, vec![]);
+
+        assert!(tx.is_state_init_bootstrap());
+    }
+
+    /// The state init must derive to the account it is addressed to, otherwise
+    /// the account id is not a commitment to anything in this transaction.
+    #[test]
+    fn rejects_a_state_init_for_another_account() {
+        let signer = key("uaid-d", KeyType::ED25519);
+        let ours = state_init_for(from_ref(&signer));
+        let theirs = state_init_for(&[signer.clone(), key("uaid-e", KeyType::ED25519)]);
+
+        // Addressed to our id, but carrying somebody else's state init.
+        let account_id = derive_universal_account_id(&ours.to_raw());
+        let tx = Transaction::V0(TransactionV0 {
+            signer_id: account_id.clone(),
+            public_key: signer,
+            nonce: 1,
+            receiver_id: account_id,
+            block_hash: CryptoHash::default(),
+            actions: vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+                state_init: theirs.to_raw(),
+                deposit: Balance::ZERO,
+            }))],
+        });
+
+        assert!(!tx.is_state_init_bootstrap());
+    }
+
+    /// The account pays for itself, so the transaction must be addressed to the
+    /// signer. A relayer-paid init is a different, already-supported flow.
+    #[test]
+    fn rejects_a_relayer_paid_state_init() {
+        let signer = key("uaid-f", KeyType::ED25519);
+        let state_init = state_init_for(from_ref(&signer));
+        let mut tx = bootstrap_tx(&state_init, signer, vec![]);
+        match &mut tx {
+            Transaction::V0(tx) | Transaction::V2(tx, _) => {
+                tx.signer_id = "relayer.near".parse().unwrap();
+            }
+            Transaction::V1(tx) => tx.signer_id = "relayer.near".parse().unwrap(),
+        }
+
+        assert!(!tx.is_state_init_bootstrap());
+    }
+
+    /// A gas key is state the account does not have yet, so a bootstrap can
+    /// never carry a nonce index.
+    #[test]
+    fn rejects_a_gas_key_nonce() {
+        let signer = key("uaid-g", KeyType::ED25519);
+        let state_init = state_init_for(from_ref(&signer));
+        let raw = state_init.to_raw();
+        let account_id = derive_universal_account_id(&raw);
+        let tx = Transaction::V1(TransactionV1 {
+            signer_id: account_id.clone(),
+            public_key: signer,
+            nonce: TransactionNonce::from_nonce_and_index(1, 0),
+            receiver_id: account_id,
+            block_hash: CryptoHash::default(),
+            actions: vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+                state_init: raw,
+                deposit: Balance::ZERO,
+            }))],
+            nonce_mode: NonceMode::Monotonic,
+        });
+
+        assert!(!tx.is_state_init_bootstrap());
+    }
+
+    /// A state init nested in a `Delegate` is validated against the delegate's
+    /// receiver and runs in a receipt of its own, so it must not authorize the
+    /// outer transaction.
+    #[test]
+    fn does_not_look_inside_a_delegate_action() {
+        use crate::action::delegate::{DelegateAction, NonDelegateAction, SignedDelegateAction};
+
+        let signer = key("uaid-h", KeyType::ED25519);
+        let state_init = state_init_for(from_ref(&signer));
+        let raw = state_init.to_raw();
+        let account_id = derive_universal_account_id(&raw);
+        let inner = Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+            state_init: raw,
+            deposit: Balance::ZERO,
+        }));
+        let delegate = Action::Delegate(Box::new(SignedDelegateAction {
+            delegate_action: DelegateAction {
+                sender_id: account_id.clone(),
+                receiver_id: account_id.clone(),
+                actions: vec![NonDelegateAction::try_from(inner).unwrap()],
+                nonce: 1,
+                max_block_height: 1000,
+                public_key: signer.clone(),
+            },
+            signature: Signature::empty(KeyType::ED25519),
+        }));
+
+        let tx = Transaction::V0(TransactionV0 {
+            signer_id: account_id.clone(),
+            public_key: signer,
+            nonce: 1,
+            receiver_id: account_id,
+            block_hash: CryptoHash::default(),
+            actions: vec![delegate],
+        });
+
+        assert!(!tx.is_state_init_bootstrap());
     }
 }

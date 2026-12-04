@@ -1,22 +1,21 @@
+use super::test_vm_config;
 use crate::ContractCode;
 use crate::logic::Config;
 use crate::logic::errors::{FunctionCallError, HostError, WasmTrap};
 use crate::logic::mocks::mock_external::{MockAction, MockedExternal};
 use crate::logic::types::ReturnData;
 use crate::runner::VMKindExt;
-use near_parameters::RuntimeFeesConfig;
-use near_primitives_core::types::Balance;
-use near_primitives_core::types::Gas;
-use std::mem::size_of;
-use std::sync::Arc;
-
-use super::test_vm_config;
 use crate::runner::VMResult;
 use crate::tests::{
     CURRENT_ACCOUNT_ID, PREDECESSOR_ACCOUNT_ID, SIGNER_ACCOUNT_ID, SIGNER_ACCOUNT_PK,
     create_context, with_vm_variants,
 };
+use near_parameters::RuntimeFeesConfig;
 use near_parameters::vm::VMKind;
+use near_primitives_core::types::Balance;
+use near_primitives_core::types::Gas;
+use std::mem::size_of;
+use std::sync::Arc;
 
 /// Encode array of `u64` to be passed as a smart contract argument.
 fn encode(xs: &[u64]) -> Vec<u8> {
@@ -25,10 +24,9 @@ fn encode(xs: &[u64]) -> Vec<u8> {
 
 fn test_contract(vm_kind: VMKind) -> ContractCode {
     let code = match vm_kind {
-        VMKind::Wasmer0 => unreachable!(),
-        VMKind::Wasmer2 => unreachable!(),
+        VMKind::Wasmer0 | VMKind::Wasmer2 | VMKind::NearVm => unreachable!(),
         // production and developer environment, use a cutting-edge WASM
-        VMKind::Wasmtime | VMKind::NearVm => near_test_contracts::rs_contract(),
+        VMKind::Wasmtime => near_test_contracts::rs_contract(),
     };
     ContractCode::new(code.to_vec(), None)
 }
@@ -233,9 +231,8 @@ pub fn test_out_of_memory() {
         assert_eq!(
             result.aborted,
             match vm_kind {
-                VMKind::NearVm | VMKind::Wasmtime =>
-                    Some(FunctionCallError::WasmTrap(WasmTrap::Unreachable)),
-                VMKind::Wasmer2 | VMKind::Wasmer0 => unreachable!(),
+                VMKind::Wasmtime => Some(FunctionCallError::WasmTrap(WasmTrap::Unreachable)),
+                VMKind::Wasmer2 | VMKind::Wasmer0 | VMKind::NearVm => unreachable!(),
             }
         );
     })

@@ -1,0 +1,21 @@
+# Upstream sources
+
+## Node runtime
+
+Bitcoin Infinity's node uses the nearcore 2.14.1 release tree at `0ad2bdb2630e85bbacecab2a3b77072c78b46bc6`, with local Bitcoin account, transaction, and genesis rules. That release includes upstream security fixes for node crashes and denial of service and pins Rust 1.95.0. The original subtree import came from `96ebb78308111a240865e275da36a945b92c3ed1`. [Nearcore release notes](https://github.com/near/nearcore/releases/tag/2.14.1) · [Pinned upstream source](https://github.com/near/nearcore/tree/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6) · [Original import](https://github.com/jayzalowitz/bitcoin-infinity/commit/fb4bbb5c4372a28d95098c906a9d06ed9edc41f1)
+
+The fork targets a new chain. Nearcore 2.14.1 supports protocol versions 84 through 88 in stable builds. Bitcoin Infinity assigns v89 to Patoshi original-owner authorization and v90 to opt-in hybrid Bitcoin account authorization. Upstream's ML-DSA signatures and the fork's hybrid authorization have separate operation and wire formats. Operators building a new genesis must use the matching Bitcoin Infinity node and genesis tools. [Fork protocol versions](../nearcore/core/primitives-core/src/version.rs) · [Upstream protocol versions](https://github.com/near/nearcore/blob/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6/core/primitives-core/src/version.rs)
+
+## Account IDs and genesis tooling
+
+The local account ID crate integrates near-account-id v3.1.0 at `15cf5f82b74843c07c7af6799215fe802ad91dfa` and supports canonical Bitcoin addresses alongside upstream account forms. The runtime selects this local implementation through its Cargo manifest. The genesis tools use the Bitcoin and txoutset crates from the Rust registry. [Upstream account ID source](https://github.com/near/near-account-id/tree/15cf5f82b74843c07c7af6799215fe802ad91dfa) · [Node dependencies](../nearcore/Cargo.toml) · [Genesis dependencies](../bitinfinity-tools/Cargo.toml)
+
+## Dependency audits
+
+The Security Audit CI job runs Cargo Audit against three lockfiles, covering the application workspace, the standalone account ID crate, and the node workspace. All three commands run from the repository root with no advisory exceptions. CI fails on known vulnerabilities, unsoundness advisories, and yanked crate versions. It also reports maintenance warnings. Running Cargo Audit from inside `nearcore/` loads the vendored upstream exceptions instead. Each result reflects the advisory database available when the job ran. [Audit workflow](../.github/workflows/ci.yml) · [Upstream audit configuration](../nearcore/.cargo/audit.toml)
+
+## Embedded Ethereum wallet
+
+The five wallet Wasm files match the Git blobs in nearcore 2.14.1. The node embeds four legacy variants to recognize existing ETH wallet accounts. ETH implicit accounts on a Bitcoin Infinity chain reference the localnet global contract by SHA-256, `d2884a900d4fa370e48f1e3d4865d4dc0dbd093c89f0e7baef2eddc142c49e8d`. The genesis builder does not deploy that contract. Bitcoin implicit accounts use their own authorization path. [Upstream binaries](https://github.com/near/nearcore/tree/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6/runtime/near-wallet-contract/res) · [Runtime contract selection](../nearcore/runtime/runtime/src/contract_code.rs) · [Account creation](../nearcore/runtime/runtime/src/actions.rs)
+
+The wallet has a separate Rust 1.86.0 build and lockfile. On December 4, 2026, RustSec reported 28 vulnerability matches in that full lockfile. None appeared in the 125 normal and build dependencies Cargo selected for `eth-wallet-contract` on `wasm32-unknown-unknown`. That graph did include an unsoundness advisory on `rand` 0.8.5 whose affected logging feature is disabled, yanked `spin` 0.9.8, and maintenance notices for `libsecp256k1` and `wee_alloc`. The lockfile selects near-sdk 5.3.0. The prebuilt mainnet global contract identifies near-sdk 5.24.0, and the historical testnet v70 contract identifies near-sdk 5.1.0. Their provenance here is the upstream release blobs. A reproducible rebuild comparison is outstanding. [Wallet source lockfile](../nearcore/runtime/near-wallet-contract/implementation/Cargo.lock) · [Build script](../nearcore/runtime/near-wallet-contract/build.rs) · [Advisory database revision](https://github.com/RustSec/advisory-db/tree/7a3b44c6877a878e00632e8177af5636e07403ee)

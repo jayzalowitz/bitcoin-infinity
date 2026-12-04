@@ -1,24 +1,21 @@
+use crate::setup::env::TestLoopEnv;
+use crate::setup::state::NodeExecutionData;
 use near_async::test_loop::data::TestLoopData;
 use near_client::Client;
 use near_client::client_actor::ClientActor;
 use near_primitives::types::{AccountId, BlockHeight};
 
-use crate::setup::env::TestLoopEnv;
-use crate::setup::state::NodeExecutionData;
-
 pub(crate) mod account;
-pub(crate) mod client_queries;
 pub(crate) mod cloud_archival;
 pub(crate) mod contract_distribution;
 pub(crate) mod loop_action;
 pub(crate) mod network;
 pub(crate) mod node;
-pub(crate) mod node_v2;
-pub(crate) mod peer_manager_actor;
 pub(crate) mod receipts;
 pub(crate) mod resharding;
 pub(crate) mod rotating_validators_runner;
 pub(crate) mod setups;
+pub(crate) mod sharded_rpc;
 pub(crate) mod sharding;
 pub(crate) mod transactions;
 pub(crate) mod trie_sanity;
@@ -46,7 +43,7 @@ pub(crate) fn run_for_number_of_blocks(
     num_blocks: usize,
 ) {
     let max_block_production_delay =
-        get_node_client(env, client_account_id).config.max_block_production_delay;
+        get_node_client(env, client_account_id).config.max_block_production_delay.get();
     let initial_head_height = get_node_head_height(env, client_account_id);
     env.test_loop.run_until(
         |test_loop_data| {

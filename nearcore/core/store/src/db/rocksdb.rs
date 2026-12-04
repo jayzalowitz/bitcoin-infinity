@@ -1,7 +1,9 @@
+use super::metadata;
 use crate::config::{Mode, RocksDbCfConfig, RocksDbConfig};
 use crate::db::{DBIterator, DBOp, DBSlice, DBTransaction, Database, StatsValue, refcount};
 use crate::metrics::{ROCKS_CURRENT_ITERATORS, ROCKS_ITERATOR_TIME_HISTOGRAM};
 use crate::{DBCol, StoreConfig, StoreStatistics, Temperature, deserialized_column, metrics};
+use ::rocksdb::properties::{PropName, PropertyName};
 use ::rocksdb::{
     BlockBasedOptions, Cache, ColumnFamily, DB, Env, IteratorMode, Options, ReadOptions, WriteBatch,
 };
@@ -15,19 +17,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use strum::IntoEnumIterator;
 
-use super::metadata;
-
 mod instance_tracker;
 pub mod snapshot;
 
 /// List of integer RocksDB properties we’re reading when collecting statistics.
 ///
 /// In the end, they are exported as Prometheus metrics.
-static CF_PROPERTY_NAMES: LazyLock<Vec<std::ffi::CString>> = LazyLock::new(|| {
+static CF_PROPERTY_NAMES: LazyLock<Vec<PropertyName>> = LazyLock::new(|| {
     use ::rocksdb::properties;
     let mut ret = Vec::new();
-    ret.extend_from_slice(
-        &[
+    ret.extend(
+        [
             properties::LIVE_SST_FILES_SIZE,
             properties::ESTIMATE_LIVE_DATA_SIZE,
             properties::COMPACTION_PENDING,
@@ -39,7 +39,7 @@ static CF_PROPERTY_NAMES: LazyLock<Vec<std::ffi::CString>> = LazyLock::new(|| {
             properties::CUR_SIZE_ACTIVE_MEM_TABLE,
             properties::SIZE_ALL_MEM_TABLES,
         ]
-        .map(std::ffi::CStr::to_owned),
+        .map(PropName::to_owned),
     );
     for level in 0..=6 {
         ret.push(properties::num_files_at_level(level));
@@ -126,11 +126,39 @@ impl RocksDB {
         let cache = guard
             .entry(path.to_path_buf())
             .or_insert_with(|| Arc::new(deserialized_column::Cache::enabled()));
-        let counter = instance_tracker::InstanceTracker::try_new(store_config.max_open_files)
+        let mut counter = instance_tracker::InstanceTracker::try_new(store_config.max_open_files)
             .map_err(io::Error::other)?;
         let (db, db_opt) = Self::open_db(path, store_config, mode, temp, columns)?;
+        // Reaching here means the open succeeded, so log it. On failure the `?`
+        // above returns early and drops `counter` without logging open or close.
+        counter.mark_opened();
         let cf_handles = Self::get_cf_handles(&db, columns);
         Ok(Self { db, db_opt, cf_handles, _instance_tracker: counter, cache: Arc::clone(cache) })
+    }
+
+    /// Disables TTL and periodic compactions on all column families.
+    ///
+    /// RocksDB defaults `ttl` to 30 days for leveled compaction, which marks
+    /// every file older than that in a non-bottom level for compaction into
+    /// the next level. The cold store is append-only and nothing in it
+    /// expires, so these compactions do no useful work, and on hash-keyed
+    /// columns each small old file overlaps the whole level below it,
+    /// rewriting gigabytes to relocate megabytes (observed read-write
+    /// amplification >500x). Set via `SetOptions` because the rocksdb crate
+    /// does not expose `ttl` on `Options`; both are mutable CF options.
+    ///
+    /// Every `SetOptions` call persists a new OPTIONS file, which costs tens
+    /// of milliseconds per column family, so this is only called by the
+    /// opener on the final, long-lived cold store instance and not on the
+    /// short-lived instances used for metadata checks and migrations.
+    pub(crate) fn disable_age_based_compactions(&self) {
+        for (col, cf) in self.cf_handles() {
+            if let Err(err) =
+                self.db.set_options_cf(cf, &[("ttl", "0"), ("periodic_compaction_seconds", "0")])
+            {
+                tracing::warn!(target: "db", %col, %err, "failed to disable ttl compaction");
+            }
+        }
     }
 
     /// Opens the database with given column families configured.
@@ -141,14 +169,34 @@ impl RocksDB {
         temp: Temperature,
         columns: &[DBCol],
     ) -> io::Result<(DB, Options)> {
-        let options = rocksdb_options(store_config, mode);
+        let options = rocksdb_options(store_config, mode, temp);
         let cfs = cf_descriptors(columns, store_config, temp);
         let db = if mode.read_only() {
             DB::open_cf_descriptors_read_only(&options, path, cfs, false)
         } else {
             DB::open_cf_descriptors(&options, path, cfs)
         }
-        .map_err(io::Error::other)?;
+        .map_err(|error| {
+            // RocksDB only surfaces a terse low level error here (e.g.
+            // `While reading file sequentially: <dir>/: Is a directory`). Log the
+            // CURRENT/MANIFEST pointers before returning, since a failed start is
+            // often rolled back to an older binary whose successful open rewrites
+            // them and heals whatever tripped us up.
+            log_rocksdb_open_failure(path, mode, &error);
+            // Message from RocksDB's direct I/O probe in `DB::Open`
+            // (db/db_impl/db_impl_open.cc). Re-check it when upgrading the
+            // rocksdb crate; see the note next to the dependency in Cargo.toml.
+            if error.as_ref().contains("Direct I/O is not supported") {
+                let section = if temp == Temperature::Cold { "cold_store" } else { "store" };
+                return io::Error::other(format!(
+                    "{error}; the filesystem under {} does not support O_DIRECT, set \
+                     {section}.rocksdb.use_direct_io_for_flush_and_compaction to false \
+                     in config.json",
+                    path.display()
+                ));
+            }
+            io::Error::other(error)
+        })?;
         if cfg!(feature = "single_thread_rocksdb") {
             // These have to be set after open db
             let mut env = Env::new().unwrap();
@@ -387,8 +435,9 @@ impl RocksDB {
 
 impl Database for RocksDB {
     fn get_raw_bytes(&self, col: DBCol, key: &[u8]) -> Option<DBSlice<'_>> {
-        let timer =
-            metrics::DATABASE_OP_LATENCY_HIST.with_label_values(&["get", col.into()]).start_timer();
+        let timer = metrics::DATABASE_OP_LATENCY_HIST
+            .with_label_values::<&str>(&["get", col.into()])
+            .start_timer();
         let read_options = rocksdb_read_options();
         let result = self
             .db
@@ -399,15 +448,15 @@ impl Database for RocksDB {
         result
     }
 
-    fn iter_raw_bytes(&self, col: DBCol) -> DBIterator {
+    fn iter_raw_bytes(&self, col: DBCol) -> DBIterator<'_> {
         Box::new(self.iter_raw_bytes_internal(col, None, None, None))
     }
 
-    fn iter(&self, col: DBCol) -> DBIterator {
+    fn iter(&self, col: DBCol) -> DBIterator<'_> {
         refcount::iter_with_rc_logic(col, self.iter_raw_bytes_internal(col, None, None, None))
     }
 
-    fn iter_prefix(&self, col: DBCol, key_prefix: &[u8]) -> DBIterator {
+    fn iter_prefix(&self, col: DBCol, key_prefix: &[u8]) -> DBIterator<'_> {
         let iter = self.iter_raw_bytes_internal(col, Some(key_prefix), None, None);
         refcount::iter_with_rc_logic(col, iter)
     }
@@ -537,6 +586,53 @@ impl Database for RocksDB {
     fn deserialized_column_cache(&self) -> Arc<deserialized_column::Cache> {
         Arc::clone(&self.cache)
     }
+
+    fn ingest_external_sst_files(
+        &self,
+        col: DBCol,
+        paths: &[PathBuf],
+        move_files: bool,
+    ) -> anyhow::Result<()> {
+        let cf = self.cf_handle(col);
+        let mut opts = ::rocksdb::IngestExternalFileOptions::default();
+        opts.set_move_files(move_files);
+        // Required when ingesting SST files from a live DB (non-zero sequence numbers).
+        // cspell:ignore seqno
+        opts.set_allow_global_seqno(true);
+        self.db
+            .ingest_external_file_cf_opts(&cf, &opts, paths.to_vec())
+            .with_context(|| format!("failed to ingest SST files into {col:?}"))
+    }
+}
+
+/// Logs the `CURRENT` pointer and the `MANIFEST` it references after
+/// [`RocksDB::open_db`] fails to open the instance.
+///
+/// RocksDB's own error is a terse low level IO error (for example
+/// `While reading file sequentially: <dir>/: Is a directory`) that doesn't say
+/// what is broken on disk, and a failed start is often rolled back to an older
+/// binary whose successful open rewrites `CURRENT`/`MANIFEST` - healing the bad
+/// state before anyone can inspect it. `CURRENT` is a tiny file naming the live
+/// manifest, so reading it (and stat-ing that manifest) is cheap regardless of
+/// database size and is the usual explanation for a failed open.
+fn log_rocksdb_open_failure(path: &Path, mode: Mode, error: &::rocksdb::Error) {
+    let current = std::fs::read_to_string(path.join("CURRENT"));
+    let manifest = current.as_ref().ok().map(|content| {
+        let name = content.trim_end_matches('\n');
+        match std::fs::metadata(path.join(name)) {
+            Ok(meta) => format!("{name:?} (len={}, is_file={})", meta.len(), meta.is_file()),
+            Err(err) => format!("{name:?} (unreadable: {err})"),
+        }
+    });
+    tracing::error!(
+        target: "db",
+        path = %path.display(),
+        ?mode,
+        %error,
+        current = ?current,
+        ?manifest,
+        "failed to open rocksdb instance",
+    );
 }
 
 fn cf_descriptors(
@@ -566,6 +662,10 @@ fn common_rocksdb_options(rocksdb_config: &RocksDbConfig) -> Options {
         max_bytes_for_level_base,
         max_total_wal_size,
         parallelism,
+        use_direct_io_for_flush_and_compaction: _,
+        compaction_readahead_size: _,
+        soft_pending_compaction_bytes_limit: _,
+        hard_pending_compaction_bytes_limit: _,
         cf_high_load_overrides: _,
         cf_medium_load_overrides: _,
         cf_low_load_overrides: _,
@@ -599,7 +699,7 @@ fn common_rocksdb_options(rocksdb_config: &RocksDbConfig) -> Options {
     opts
 }
 
-fn rocksdb_options(store_config: &StoreConfig, mode: Mode) -> Options {
+fn rocksdb_options(store_config: &StoreConfig, mode: Mode, temp: Temperature) -> Options {
     let mut opts = common_rocksdb_options(&store_config.rocksdb);
     opts.create_missing_column_families(mode.read_write());
     opts.create_if_missing(mode.can_create());
@@ -614,6 +714,30 @@ fn rocksdb_options(store_config: &StoreConfig, mode: Mode) -> Options {
         // Prometheus.
         opts.set_stats_persist_period_sec(0);
         opts.set_stats_dump_period_sec(0);
+    }
+
+    // Write SST files produced by flush and compaction with O_DIRECT, keeping
+    // them out of the page cache. On by default for the cold store, which is
+    // append-only and typically lives on high-latency disks where the page
+    // cache is of little use; off for the hot store, where freshly written
+    // data is read back soon. Requires filesystem support (ext4, xfs).
+    let direct_io = store_config
+        .rocksdb
+        .use_direct_io_for_flush_and_compaction
+        .unwrap_or(temp == Temperature::Cold);
+    opts.set_use_direct_io_for_flush_and_compaction(direct_io);
+
+    // `compaction_readahead_size` is a DB-level option in RocksDB (it is
+    // ignored on column family options). We don't set `use_direct_reads`, so
+    // compaction input reads are buffered: RocksDB issues this as a readahead(2)
+    // hint, and on Linux caps it at the device's `max_sectors_kb`. The cold
+    // store defaults to 32 MiB; the hot store keeps RocksDB's default.
+    let readahead = store_config
+        .rocksdb
+        .compaction_readahead_size
+        .or_else(|| (temp == Temperature::Cold).then(|| bytesize::ByteSize::mib(32)));
+    if let Some(readahead) = readahead {
+        opts.set_compaction_readahead_size(readahead.as_u64() as usize);
     }
 
     opts
@@ -659,7 +783,11 @@ fn rocksdb_column_options(col: DBCol, store_config: &StoreConfig, temp: Temperat
     opts.set_block_based_table_factory(&rocksdb_block_based_options(store_config, col));
 
     if temp == Temperature::Hot && col.is_rc() {
-        opts.set_merge_operator("refcount merge", RocksDB::refcount_merge, RocksDB::refcount_merge);
+        let merge =
+            move |key: &[u8], existing: Option<&[u8]>, operands: &rocksdb::MergeOperands| {
+                RocksDB::refcount_merge(col, key, existing, operands)
+            };
+        opts.set_merge_operator("refcount merge", merge, merge);
         opts.set_compaction_filter("empty value filter", RocksDB::empty_value_compaction_filter);
     }
 
@@ -672,7 +800,6 @@ fn rocksdb_column_options(col: DBCol, store_config: &StoreConfig, temp: Temperat
         max_subcompactions,
         target_file_size_base,
         max_write_buffer_number,
-        compaction_readahead_size,
     } = RocksDbCfConfig::resolve_for_column(col, &store_config.rocksdb);
 
     // Note that this function changes a lot of RocksDB parameters including:
@@ -694,7 +821,29 @@ fn rocksdb_column_options(col: DBCol, store_config: &StoreConfig, temp: Temperat
     opts.set_max_subcompactions(max_subcompactions);
     opts.set_target_file_size_base(target_file_size_base.as_u64());
     opts.set_max_write_buffer_number(max_write_buffer_number);
-    opts.set_compaction_readahead_size(compaction_readahead_size.as_u64() as usize);
+
+    // Compaction-debt write stalls. RocksDB's defaults (soft 64 GiB, hard
+    // 256 GiB) are sized for OLTP-style databases and are easily exceeded on
+    // the multi-TB, append-only cold store whenever the engine reshapes the
+    // LSM (e.g. after a RocksDB upgrade), which freezes the cold store loop
+    // for no benefit. The cold store defaults to 512 GiB / 2 TiB: a transient
+    // compaction wave never stops the loop, a genuinely runaway backlog still
+    // does. The hot store keeps RocksDB's defaults.
+    let cold = temp == Temperature::Cold;
+    let soft = store_config
+        .rocksdb
+        .soft_pending_compaction_bytes_limit
+        .or_else(|| cold.then(|| bytesize::ByteSize::gib(512)));
+    let hard = store_config
+        .rocksdb
+        .hard_pending_compaction_bytes_limit
+        .or_else(|| cold.then(|| bytesize::ByteSize::tib(2)));
+    if let Some(soft) = soft {
+        opts.set_soft_pending_compaction_bytes_limit(soft.as_u64() as usize);
+    }
+    if let Some(hard) = hard {
+        opts.set_hard_pending_compaction_bytes_limit(hard.as_u64() as usize);
+    }
 
     opts
 }
@@ -887,11 +1036,10 @@ fn col_name(col: DBCol) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::db::{Database, StatsValue};
     use crate::{DBCol, NodeStorage, StoreStatistics};
     use assert_matches::assert_matches;
-
-    use super::*;
 
     unsafe fn convert_db_to_rocksdb<'a>(db: &'a dyn Database) -> &'a RocksDB {
         let ptr = db as *const _ as *const RocksDB;

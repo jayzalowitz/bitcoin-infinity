@@ -2,6 +2,7 @@ use crate::network_protocol::PeerAddr;
 use crate::rate_limits::messages_limits;
 use crate::stun;
 use near_async::time::Duration;
+use std::net::SocketAddr;
 
 /// Time to persist Accounts Id in the router without removing them in seconds.
 pub const TTL_ACCOUNT_ID_ROUTER: i64 = 60 * 60;
@@ -156,7 +157,7 @@ pub struct Config {
     /// Maximum number of peer states to keep in memory.
     #[serde(default = "default_peer_states_cache_size")]
     pub peer_states_cache_size: u32,
-    /// Maximum number of snapshot hosts to keep in memory.
+    /// Maximum number of snapshot hosts to keep in memory, not counting validators.
     #[serde(default = "default_snapshot_hosts_cache_size")]
     pub snapshot_hosts_cache_size: u32,
     // Remove peers that were not active for this amount of time.
@@ -209,6 +210,16 @@ pub struct Config {
     /// such a case.
     #[serde(default = "default_trusted_stun_servers")]
     pub trusted_stun_servers: Vec<stun::ServerAddr>,
+
+    /// Size of the semaphore which limits the total size of the messages queued for sending
+    /// across all the connections. Once exhausted, new outgoing messages are dropped.
+    /// If unset, defaults to `DEFAULT_OUTGOING_QUEUE_LIMITER_CAPACITY_BYTES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing_queue_limiter_capacity_bytes: Option<usize>,
+    /// Maximum capacity of the write buffer of a single connection. Exceeding it closes the
+    /// connection. If unset, defaults to `DEFAULT_MAX_WRITE_BUFFER_CAPACITY_BYTES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_write_buffer_capacity_bytes: Option<usize>,
 
     /// Configuration for Tier1 network.
     /// Tier1 network is a special network between validator nodes that provides faster
@@ -302,6 +313,11 @@ pub struct ExperimentalConfig {
     #[serde(default)]
     pub skip_sending_tombstones_seconds: i64,
 
+    /// If set, overrides the auto-discovered public address used for Tier3
+    /// state sync connections. Format: "IP:port" (e.g. "203.0.113.5:24567").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier3_public_addr: Option<SocketAddr>,
+
     /// See `NetworkConfig`.
     /// Fields set here will override the NetworkConfig fields.
     #[serde(default)]
@@ -324,6 +340,16 @@ pub struct NetworkConfigOverrides {
     pub routing_table_update_rate_limit_burst: Option<u64>,
     pub routing_table_update_rate_limit_qps: Option<f64>,
     pub received_messages_rate_limits: Option<messages_limits::OverrideConfig>,
+    /// Maximum number of edges allowed in a single SyncRoutingTable message.
+    pub routing_graph_max_edges_per_message: Option<usize>,
+    /// Maximum number of new edge keys a single remote peer can introduce.
+    pub routing_graph_max_edges_per_source: Option<usize>,
+    /// Maximum number of unique peer IDs in the BFS routing graph.
+    pub routing_graph_max_peers: Option<usize>,
+    /// Maximum total number of edges stored in the routing graph.
+    pub routing_graph_max_edges: Option<usize>,
+    /// Maximum number of AnnounceAccount entries allowed in a single SyncRoutingTable message.
+    pub routing_graph_max_accounts_per_message: Option<usize>,
 }
 
 impl Default for Config {
@@ -354,6 +380,8 @@ impl Default for Config {
             public_addrs: vec![],
             allow_private_ip_in_public_addrs: false,
             trusted_stun_servers: default_trusted_stun_servers(),
+            outgoing_queue_limiter_capacity_bytes: None,
+            max_write_buffer_capacity_bytes: None,
             tier1: Tier1Config::default(),
             experimental: ExperimentalConfig::default(),
         }

@@ -1,4 +1,4 @@
-use crate::client_actor::ClientActor;
+use crate::client_actor::{ClientActor, ShutdownReason};
 use near_async::futures::{AsyncComputationSpawner, AsyncComputationSpawnerExt};
 use near_async::messaging::{CanSend, Handler};
 use near_async::time::Clock;
@@ -14,7 +14,8 @@ use near_epoch_manager::epoch_sync::{
 };
 use near_network::client::{EpochSyncRequestMessage, EpochSyncResponseMessage};
 use near_network::types::{
-    HighestHeightPeerInfo, NetworkRequests, PeerManagerAdapter, PeerManagerMessageRequest,
+    HighestHeightPeerInfo, NetworkRequestWithPermit, NetworkRequests, PeerManagerAdapter,
+    PeerManagerMessageRequest,
 };
 use near_primitives::block::{Approval, ApprovalInner, compute_bp_hash_from_validator_stakes};
 use near_primitives::epoch_block_info::BlockInfo;
@@ -35,6 +36,19 @@ use rand::seq::SliceRandom;
 use std::sync::Arc;
 use tracing::instrument;
 
+/// Maximum age of an epoch sync proof, in number of epochs.
+/// Proofs older than this are rejected as too stale.
+/// This is intentionally larger than the epoch sync horizon because
+/// proofs are inherently ~2 epochs old by design (the target epoch
+/// must be finalized before a proof can be derived).
+const EPOCH_SYNC_PROOF_MAX_AGE_NUM_EPOCHS: u64 = {
+    assert!(
+        near_chain_configs::MIN_GC_NUM_EPOCHS_TO_KEEP == 3,
+        "EPOCH_SYNC_PROOF_MAX_AGE_NUM_EPOCHS must match MIN_GC_NUM_EPOCHS_TO_KEEP"
+    );
+    3
+};
+
 pub struct EpochSync {
     clock: Clock,
     network_adapter: PeerManagerAdapter,
@@ -44,8 +58,6 @@ pub struct EpochSync {
     /// The last epoch sync proof and the epoch ID it was computed for.
     /// We reuse the same proof as long as the current epoch ID is the same.
     last_epoch_sync_response_cache: Arc<Mutex<Option<(EpochId, CompressedEpochSyncProof)>>>,
-    // See `my_own_epoch_sync_boundary_block_header()`.
-    my_own_epoch_sync_boundary_block_header: Option<Arc<BlockHeader>>,
 }
 
 impl EpochSync {
@@ -55,14 +67,7 @@ impl EpochSync {
         genesis: BlockHeader,
         async_computation_spawner: Arc<dyn AsyncComputationSpawner>,
         config: EpochSyncConfig,
-        store: &Store,
     ) -> Self {
-        let my_own_epoch_sync_boundary_block_header = store
-            .epoch_store()
-            .get_epoch_sync_proof()
-            .expect("IO error querying epoch sync proof")
-            .map(|proof| proof.current_epoch.first_block_header_in_epoch);
-
         Self {
             clock,
             network_adapter,
@@ -70,15 +75,7 @@ impl EpochSync {
             async_computation_spawner,
             config,
             last_epoch_sync_response_cache: Arc::new(Mutex::new(None)),
-            my_own_epoch_sync_boundary_block_header,
         }
-    }
-
-    /// Returns the block hash of the first block of the epoch that this node was initially
-    /// bootstrapped to using epoch sync, or None if this node was not bootstrapped using
-    /// epoch sync.
-    pub fn my_own_epoch_sync_boundary_block_header(&self) -> Option<&BlockHeader> {
-        self.my_own_epoch_sync_boundary_block_header.as_deref()
     }
 
     /// Derives an epoch sync proof for a recent epoch, that can be directly used to bootstrap
@@ -126,37 +123,24 @@ impl EpochSync {
         Ok(proof)
     }
 
-    /// Performs the epoch sync logic if applicable in the current state of the blockchain.
-    /// This is periodically called by the client actor.
+    /// Sends an epoch sync request to a random peer, or waits if a previous
+    /// request is still in flight. Handles both initial send (NotStarted) and
+    /// retry on timeout (InProgress).
     pub fn run(
         &self,
-        status: &mut SyncStatus,
-        chain: &Chain,
-        highest_height: BlockHeight,
+        status: &mut EpochSyncStatus,
         highest_height_peers: &[HighestHeightPeerInfo],
     ) -> Result<(), Error> {
-        let tip_height = chain.chain_store().header_head()?.height;
-        if tip_height != chain.genesis().height() {
-            // Epoch Sync only supports bootstrapping at genesis. This is because there is no reason
-            // to use Epoch Sync on an already existing node; we would have to carefully delete old
-            // data and then the result would be the same as if we just started the node from
-            // scratch.
-            return Ok(());
-        }
-        if tip_height + self.config.epoch_sync_horizon_num_epochs * chain.epoch_length
-            >= highest_height
-        {
-            return Ok(());
-        }
         match status {
-            SyncStatus::EpochSync(status) => {
-                if status.attempt_time + self.config.timeout_for_epoch_sync < self.clock.now_utc() {
-                    tracing::warn!(source_peer_id = %status.source_peer_id, "epoch sync from peer timed out, retrying");
+            EpochSyncStatus::InProgress { attempt_time, source_peer_id, .. } => {
+                if *attempt_time + self.config.timeout_for_epoch_sync < self.clock.now_utc() {
+                    tracing::warn!(target: "sync", %source_peer_id, "epoch sync from peer timed out, retrying");
                 } else {
                     return Ok(());
                 }
             }
-            _ => {}
+            EpochSyncStatus::NotStarted => {}
+            EpochSyncStatus::Done => return Ok(()),
         }
 
         // TODO(#11976): Implement a more robust logic for picking a peer to request epoch sync from.
@@ -164,13 +148,13 @@ impl EpochSync {
             .choose(&mut rand::thread_rng())
             .ok_or_else(|| Error::Other("No peers to request epoch sync from".to_string()))?;
 
-        tracing::info!(peer_id=?peer.peer_info.id, "bootstrapping node via epoch sync");
+        tracing::info!(target: "sync", peer_id=?peer.peer_info.id, "bootstrapping node via epoch sync");
 
-        *status = SyncStatus::EpochSync(EpochSyncStatus {
+        *status = EpochSyncStatus::InProgress {
             source_peer_id: peer.peer_info.id.clone(),
             source_peer_height: peer.highest_block_height,
             attempt_time: self.clock.now_utc(),
-        });
+        };
 
         self.network_adapter.send(PeerManagerMessageRequest::NetworkRequests(
             NetworkRequests::EpochSyncRequest { peer_id: peer.peer_info.id.clone() },
@@ -179,53 +163,74 @@ impl EpochSync {
         Ok(())
     }
 
-    pub fn apply_proof(
+    /// Validates an epoch sync proof: checks peer identity, proof freshness,
+    /// and cryptographic correctness. Does not write any data to the store.
+    /// Returns `Ok(true)` if the proof is valid, `Ok(false)` if the proof
+    /// should be silently ignored (wrong peer, too recent, too old, unexpected).
+    fn validate_proof(
         &self,
-        status: &mut SyncStatus,
-        chain: &mut Chain,
-        proof: EpochSyncProof,
-        source_peer: PeerId,
+        status: &SyncStatus,
+        chain: &Chain,
+        proof: &EpochSyncProofV1,
+        source_peer: &PeerId,
         epoch_manager: &dyn EpochManagerAdapter,
-    ) -> Result<(), Error> {
-        let proof = proof.into_v1();
-        if let SyncStatus::EpochSync(status) = status {
-            if status.source_peer_id != source_peer {
-                tracing::warn!(%source_peer, expected_peer = %status.source_peer_id, "ignoring epoch sync proof from unexpected peer");
-                return Ok(());
-            }
-            if proof
-                .current_epoch
-                .first_block_header_in_epoch
-                .height()
-                .saturating_add(chain.epoch_length.max(chain.transaction_validity_period()))
-                >= status.source_peer_height
-            {
-                tracing::error!(
-                    %source_peer,
-                    "ignoring epoch sync proof from peer that is too recent"
-                );
-                return Ok(());
-            }
-            if proof
-                .current_epoch
-                .first_block_header_in_epoch
-                .height()
-                .saturating_add(self.config.epoch_sync_horizon_num_epochs * chain.epoch_length)
-                < status.source_peer_height
-            {
-                tracing::error!(
-                    %source_peer,
-                    "ignoring epoch sync proof from peer that is too old"
-                );
-                return Ok(());
-            }
-        } else {
-            tracing::warn!(%source_peer, "ignoring unexpected epoch sync proof");
-            return Ok(());
+    ) -> Result<bool, Error> {
+        let SyncStatus::EpochSync(EpochSyncStatus::InProgress {
+            source_peer_id,
+            source_peer_height,
+            ..
+        }) = status
+        else {
+            tracing::warn!(target: "sync", %source_peer, "ignoring unexpected epoch sync proof");
+            return Ok(false);
+        };
+        if *source_peer_id != *source_peer {
+            tracing::warn!(target: "sync", %source_peer, expected_peer = %source_peer_id, "ignoring epoch sync proof from unexpected peer");
+            return Ok(false);
+        }
+        if proof
+            .current_epoch
+            .first_block_header_in_epoch
+            .height()
+            .saturating_add(chain.epoch_length.max(chain.transaction_validity_period()))
+            >= *source_peer_height
+        {
+            tracing::error!(
+                target: "sync",
+                %source_peer,
+                "ignoring epoch sync proof from peer that is too recent"
+            );
+            return Ok(false);
+        }
+        if proof
+            .current_epoch
+            .first_block_header_in_epoch
+            .height()
+            .saturating_add(EPOCH_SYNC_PROOF_MAX_AGE_NUM_EPOCHS * chain.epoch_length)
+            < *source_peer_height
+        {
+            tracing::error!(
+                target: "sync",
+                %source_peer,
+                "ignoring epoch sync proof from peer that is too old"
+            );
+            return Ok(false);
         }
 
-        self.verify_proof(&proof, epoch_manager)?;
+        self.verify_proof(proof, epoch_manager)?;
 
+        Ok(true)
+    }
+
+    /// Applies a previously validated epoch sync proof to the store and updates
+    /// sync status. Must only be called after `validate_proof` returns `Ok(true)`.
+    fn apply_validated_proof(
+        &self,
+        status: &mut SyncStatus,
+        chain: &Chain,
+        proof: EpochSyncProofV1,
+        epoch_manager: &dyn EpochManagerAdapter,
+    ) -> Result<(), Error> {
         let store = chain.chain_store.store();
         let mut store_update = store.store_update();
 
@@ -288,6 +293,23 @@ impl EpochSync {
         *first_block_info_in_epoch.epoch_id_mut() = *last_header.epoch_id();
 
         store_update.epoch_store_update().set_block_info(&first_block_info_in_epoch);
+        // The epoch-sync first block bypasses `record_block_info`, so seed its
+        // ChunkProducers rows here in the same update. The consensus reader
+        // hard-errors on a missing same-epoch anchor, and this block is the
+        // grandparent anchor for chunks at epoch-start + 2.
+        epoch_manager.seed_chunk_producers_after_epoch_sync(
+            &mut store_update.epoch_store_update(),
+            &first_block_info_in_epoch,
+        )?;
+        // `record_block_info`, which epoch sync bypasses, is otherwise the only
+        // block-processing writer of `EpochStart`. The early-kickout grace check no longer
+        // reads this column (it walks `BlockInfo.epoch_first_block`), but other readers
+        // still key on it and would error on the synced epoch without this row, e.g.
+        // `get_validator_info` (RPC), `compare_epoch_id`, the epoch-sync-proof migration,
+        // and `find_target_epoch_to_produce_proof_for` (serving epoch sync to other nodes).
+        store_update
+            .epoch_store_update()
+            .set_epoch_start(last_header.epoch_id(), last_header.height());
         store_update.chain_store_update().set_block_ordinal(
             proof.current_epoch.partial_merkle_tree_for_first_block.size(),
             last_header.hash(),
@@ -302,13 +324,13 @@ impl EpochSync {
 
         store_update.commit();
 
-        *status = SyncStatus::EpochSyncDone;
-        tracing::info!(epoch_id=?last_header.epoch_id(), "bootstrapped from epoch sync");
+        *status = SyncStatus::EpochSync(EpochSyncStatus::Done);
+        tracing::info!(target: "sync", epoch_id=?last_header.epoch_id(), "bootstrapped from epoch sync");
 
         Ok(())
     }
 
-    fn verify_proof(
+    pub fn verify_proof(
         &self,
         proof: &EpochSyncProofV1,
         epoch_manager: &dyn EpochManagerAdapter,
@@ -330,6 +352,13 @@ impl EpochSync {
             return Err(Error::InvalidEpochSyncProof(
                 "invalid block producers for second epoch after genesis".to_string(),
             ));
+        }
+        if all_epochs[0].last_final_block_header.epoch_id() != &second_next_epoch_id_after_genesis {
+            return Err(Error::InvalidEpochSyncProof(format!(
+                "epoch_id mismatch for all_epochs[0] last final block header: expected {:?}, got {:?}",
+                second_next_epoch_id_after_genesis,
+                all_epochs[0].last_final_block_header.epoch_id(),
+            )));
         }
         Self::verify_final_block_endorsement(&all_epochs[0])?;
 
@@ -358,6 +387,16 @@ impl EpochSync {
                     epoch_index
                 )));
             }
+            if epoch.last_final_block_header.epoch_id()
+                != prev_epoch.last_final_block_header.next_epoch_id()
+            {
+                return Err(Error::InvalidEpochSyncProof(format!(
+                    "epoch_id mismatch at all_epochs[{}]: expected {:?}, got {:?}",
+                    epoch_index,
+                    prev_epoch.last_final_block_header.next_epoch_id(),
+                    epoch.last_final_block_header.epoch_id(),
+                )));
+            }
             Self::verify_final_block_endorsement(epoch)?;
         }
 
@@ -374,8 +413,18 @@ impl EpochSync {
         current_epoch: &EpochSyncProofCurrentEpochData,
         current_epoch_final_block_header: &BlockHeader,
     ) -> Result<(), Error> {
-        // Verify first_block_header_in_epoch
+        // Verify that first_block_header_in_epoch is in the same epoch as the
+        // last final block. Without this check, an attacker could substitute the
+        // first block of a previous epoch (which is also in the Merkle tree),
+        // causing the node to initialize with stale epoch data.
         let first_block_header = &current_epoch.first_block_header_in_epoch;
+        if first_block_header.epoch_id() != current_epoch_final_block_header.epoch_id() {
+            return Err(Error::InvalidEpochSyncProof(
+                "first_block_header_in_epoch is not in the expected epoch".to_string(),
+            ));
+        }
+
+        // Verify first_block_header_in_epoch hash
         if !near_primitives::merkle::verify_hash(
             *current_epoch_final_block_header.block_merkle_root(),
             &current_epoch.merkle_proof_for_first_block,
@@ -391,8 +440,10 @@ impl EpochSync {
         // needs to be valid and have the correct root.
         //
         // Note that the block_ordinal in the header is 1-based, so we need to add 1 to the size.
-        if current_epoch.partial_merkle_tree_for_first_block.size() + 1
-            != first_block_header.block_ordinal()
+        // Use checked_add so an attacker-controlled size of u64::MAX cannot trigger an arithmetic
+        // overflow panic (which would crash a bootstrapping node) before the is_well_formed check.
+        if current_epoch.partial_merkle_tree_for_first_block.size().checked_add(1)
+            != Some(first_block_header.block_ordinal())
         {
             return Err(Error::InvalidEpochSyncProof(
                 "invalid size in partial_merkle_tree_for_first_block".to_string(),
@@ -432,14 +483,7 @@ impl EpochSync {
         last_epoch: &EpochSyncProofLastEpochData,
         current_epoch_first_block_header: &BlockHeader,
     ) -> Result<(), Error> {
-        let epoch_sync_data_hash = CryptoHash::hash_borsh(&(
-            &last_epoch.first_block_in_epoch,
-            &last_epoch.second_last_block_in_epoch,
-            &last_epoch.last_block_in_epoch,
-            &last_epoch.epoch_info,
-            &last_epoch.next_epoch_info,
-            &last_epoch.next_next_epoch_info,
-        ));
+        let epoch_sync_data_hash = last_epoch.compute_epoch_sync_data_hash();
         let expected_epoch_sync_data_hash =
             current_epoch_first_block_header.epoch_sync_data_hash().ok_or_else(|| {
                 Error::InvalidEpochSyncProof("missing epoch_sync_data_hash".to_string())
@@ -490,10 +534,16 @@ impl EpochSync {
             )));
         }
 
-        let message_to_sign = Approval::get_data_for_sig(
-            &ApprovalInner::Endorsement(prev_block_hash),
-            block_height + 1,
-        );
+        // `block_height` comes from an attacker-controlled header in the proof and is not bounded
+        // before this point, so use checked_add to avoid an arithmetic overflow panic (which would
+        // crash a bootstrapping node) when the height is u64::MAX.
+        let Some(target_height) = block_height.checked_add(1) else {
+            return Err(Error::InvalidEpochSyncProof(format!(
+                "block height {block_height} too large in epoch sync proof"
+            )));
+        };
+        let message_to_sign =
+            Approval::get_data_for_sig(&ApprovalInner::Endorsement(prev_block_hash), target_height);
 
         let mut total_stake = Balance::ZERO;
         let mut endorsed_stake = Balance::ZERO;
@@ -501,7 +551,7 @@ impl EpochSync {
         for (validator, may_be_signature) in block_producers.iter().zip(endorsements.iter()) {
             if let Some(signature) = may_be_signature {
                 if !signature.verify(&message_to_sign, validator.public_key()) {
-                    return Err(near_chain::Error::InvalidEpochSyncProof(format!(
+                    return Err(Error::InvalidEpochSyncProof(format!(
                         "Invalid signature for block {} from validator {:?}",
                         block_height,
                         validator.account_id()
@@ -526,6 +576,7 @@ impl EpochSync {
 
 impl Handler<EpochSyncRequestMessage> for ClientActor {
     fn handle(&mut self, msg: EpochSyncRequestMessage) {
+        let response_permit = msg.response_permit;
         if ProtocolFeature::ContinuousEpochSync.enabled(PROTOCOL_VERSION) {
             // When ContinuousEpochSync is enabled, we simply return the stored compressed proof.
             // The proof is automatically updated at the beginning of each epoch via the epoch manager.
@@ -535,12 +586,13 @@ impl Handler<EpochSyncRequestMessage> for ClientActor {
                 let chain_store = epoch_store.chain_store();
                 let head = chain_store.head();
                 let genesis_height = chain_store.get_genesis_height();
-                tracing::warn!(?head, ?genesis_height, "no epoch sync proof is stored");
+                tracing::warn!(target: "sync", ?head, ?genesis_height, "no epoch sync proof is stored");
                 return;
             };
-            self.client.network_adapter.send(PeerManagerMessageRequest::NetworkRequests(
-                NetworkRequests::EpochSyncResponse { peer_id: msg.from_peer, proof },
-            ));
+            self.client.network_adapter.send(NetworkRequestWithPermit {
+                request: NetworkRequests::EpochSyncResponse { peer_id: msg.from_peer, proof },
+                permit: response_permit,
+            });
         } else {
             let store = self.client.chain.chain_store.store();
             let network_adapter = self.client.network_adapter.clone();
@@ -557,13 +609,17 @@ impl Handler<EpochSyncRequestMessage> for ClientActor {
                     ) {
                         Ok(epoch_sync_proof) => epoch_sync_proof,
                         Err(err) => {
-                            tracing::error!(?err, "failed to derive epoch sync proof");
+                            tracing::error!(target: "sync", ?err, "failed to derive epoch sync proof");
                             return;
                         }
                     };
-                    network_adapter.send(PeerManagerMessageRequest::NetworkRequests(
-                        NetworkRequests::EpochSyncResponse { peer_id: requester_peer_id, proof },
-                    ));
+                    network_adapter.send(NetworkRequestWithPermit {
+                        request: NetworkRequests::EpochSyncResponse {
+                            peer_id: requester_peer_id,
+                            proof,
+                        },
+                        permit: response_permit,
+                    });
                 },
             )
         }
@@ -572,21 +628,88 @@ impl Handler<EpochSyncRequestMessage> for ClientActor {
 
 impl Handler<EpochSyncResponseMessage> for ClientActor {
     fn handle(&mut self, msg: EpochSyncResponseMessage) {
+        // Pre-check: only decode if we are expecting an epoch sync response from this peer.
+        // This avoids wasting resources processing unsolicited responses.
+        match &self.client.sync_handler.sync_status {
+            SyncStatus::EpochSync(EpochSyncStatus::InProgress { source_peer_id, .. })
+                if *source_peer_id == msg.from_peer => {}
+            _ => {
+                tracing::warn!(target: "sync", from_peer = %msg.from_peer, "ignoring unsolicited epoch sync response");
+                return;
+            }
+        }
         let (proof, _) = match msg.proof.decode() {
             Ok(proof) => proof,
             Err(err) => {
-                tracing::error!(?err, "failed to uncompress epoch sync proof");
+                tracing::error!(target: "sync", ?err, "failed to uncompress epoch sync proof");
                 return;
             }
         };
-        if let Err(err) = self.client.sync_handler.epoch_sync.apply_proof(
+        let proof = proof.into_v1();
+
+        // Validate the proof without writing anything to the store.
+        match self.client.sync_handler.epoch_sync.validate_proof(
+            &self.client.sync_handler.sync_status,
+            &self.client.chain,
+            &proof,
+            &msg.from_peer,
+            self.client.epoch_manager.as_ref(),
+        ) {
+            Ok(true) => {}
+            Ok(false) => return, // silently ignored (logged inside validate_proof)
+            Err(err) => {
+                tracing::error!(target: "sync", ?err, "failed to validate epoch sync proof");
+                return;
+            }
+        }
+
+        // If the proof is valid but the node is stale (data beyond genesis), shut down for data reset immediately
+        let tip_height = match self.client.chain.header_head() {
+            Ok(head) => head.height,
+            Err(err) => {
+                tracing::error!(target: "sync", ?err, "failed to read header head while handling epoch sync proof");
+                return;
+            }
+        };
+        let genesis_height = self.client.chain.genesis().height();
+        if tip_height != genesis_height {
+            tracing::info!(target: "sync", "stale node validated epoch sync proof, requesting data reset");
+            if let Some(tx) = self.shutdown_signal.take() {
+                let _ = tx.send(ShutdownReason::EpochSyncDataReset);
+            }
+            return;
+        }
+
+        // Apply the validated proof to the store.
+        if let Err(err) = self.client.sync_handler.epoch_sync.apply_validated_proof(
             &mut self.client.sync_handler.sync_status,
             &mut self.client.chain,
             proof,
-            msg.from_peer,
             self.client.epoch_manager.as_ref(),
         ) {
-            tracing::error!(?err, "failed to apply epoch sync proof");
+            tracing::error!(target: "sync", ?err, "failed to apply epoch sync proof");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EpochSync;
+    use near_chain::Error;
+    use near_primitives::hash::CryptoHash;
+
+    /// Regression test: an attacker-supplied epoch sync proof may carry a block header whose height
+    /// is u64::MAX. `verify_block_endorsements` computes `block_height + 1`, which would overflow
+    /// and crash a bootstrapping node. It must instead be rejected as an invalid proof.
+    #[test]
+    fn verify_block_endorsements_rejects_max_height() {
+        let err = EpochSync::verify_block_endorsements(CryptoHash::default(), u64::MAX, &[], &[])
+            .unwrap_err();
+        match &err {
+            Error::InvalidEpochSyncProof(msg) => {
+                assert!(msg.contains("too large"), "unexpected message: {msg}");
+            }
+            _ => panic!("expected InvalidEpochSyncProof, got: {err}"),
         }
     }
 }

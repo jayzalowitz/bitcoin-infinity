@@ -1,6 +1,3 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-
 use crate::EpochManagerAdapter;
 use itertools::Itertools;
 use near_cache::SyncLruCache;
@@ -13,6 +10,8 @@ use near_primitives::types::{AccountId, EpochId, ShardId};
 use near_primitives::validator_signer::EmptyValidatorSigner;
 use near_store::ShardUId;
 use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 // bit mask for which shard to track
 type BitMask = Vec<bool>;
@@ -111,6 +110,33 @@ impl ShardTracker {
         }
     }
 
+    /// Check if this RPC node tracks some shard in this epoch.
+    /// TODO(sharded-rpc): this could probably be a more generic function, maybe
+    /// `node_tracks_shard_at_epoch`? Could other ShardTracker methods be implemented using it?
+    pub fn rpc_tracks_shard_at_epoch(
+        &self,
+        shard_id: ShardId,
+        epoch_id: &EpochId,
+    ) -> Result<bool, EpochError> {
+        // Does this node track the shard based on the TrackedShardsConfig?
+        if self.tracks_shard_at_epoch(shard_id, epoch_id)? {
+            return Ok(true);
+        }
+
+        // Does this node track the shard because it's a validator node?
+        if let Some(vs) = self.validator_signer.get() {
+            if self.epoch_manager.cares_about_shard_in_epoch(
+                epoch_id,
+                vs.validator_id(),
+                shard_id,
+            )? {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
     fn tracks_shard(&self, shard_id: ShardId, prev_hash: &CryptoHash) -> Result<bool, EpochError> {
         let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(prev_hash)?;
         self.tracks_shard_at_epoch(shard_id, &epoch_id)
@@ -147,33 +173,32 @@ impl ShardTracker {
         shard_id: ShardId,
         is_me: bool,
         epoch_selection: EpochSelection,
-    ) -> bool {
-        // TODO: fix these unwrap_or here and handle error correctly. The current behavior masks potential errors and bugs
-        // https://github.com/near/nearcore/issues/4936
+    ) -> Result<bool, EpochError> {
         if let Some(account_id) = account_id {
             let account_cares_about_shard = match epoch_selection {
-                EpochSelection::Previous => self
-                    .epoch_manager
-                    .cared_about_shard_prev_epoch_from_prev_block(prev_hash, account_id, shard_id)
-                    .unwrap_or(false),
+                EpochSelection::Previous => {
+                    self.epoch_manager.cared_about_shard_prev_epoch_from_prev_block(
+                        prev_hash, account_id, shard_id,
+                    )?
+                }
                 EpochSelection::Current => self
                     .epoch_manager
-                    .cares_about_shard_from_prev_block(prev_hash, account_id, shard_id)
-                    .unwrap_or(false),
-                EpochSelection::Next => self
-                    .epoch_manager
-                    .cares_about_shard_next_epoch_from_prev_block(prev_hash, account_id, shard_id)
-                    .unwrap_or(false),
+                    .cares_about_shard_from_prev_block(prev_hash, account_id, shard_id)?,
+                EpochSelection::Next => {
+                    self.epoch_manager.cares_about_shard_next_epoch_from_prev_block(
+                        prev_hash, account_id, shard_id,
+                    )?
+                }
             };
 
             if account_cares_about_shard {
                 // An account has to track this shard because of its validation duties.
-                return true;
+                return Ok(true);
             }
             if !is_me {
                 // We don't know how another node is configured.
                 // It may track all shards, it may track no additional shards.
-                return false;
+                return Ok(false);
             } else {
                 // We have access to the node config. Use the config to find a definite answer.
             }
@@ -182,20 +207,20 @@ impl ShardTracker {
         match self.tracked_shards_config {
             TrackedShardsConfig::NoShards => {
                 // Avoid looking up EpochId as a performance optimization.
-                false
+                Ok(false)
             }
             TrackedShardsConfig::AllShards => {
                 // Avoid looking up EpochId as a performance optimization.
-                true
+                Ok(true)
             }
             _ => match epoch_selection {
-                EpochSelection::Previous => self
-                    .tracks_shard_prev_epoch_from_prev_block(shard_id, prev_hash)
-                    .unwrap_or(false),
-                EpochSelection::Current => self.tracks_shard(shard_id, prev_hash).unwrap_or(false),
-                EpochSelection::Next => self
-                    .tracks_shard_next_epoch_from_prev_block(shard_id, prev_hash)
-                    .unwrap_or(false),
+                EpochSelection::Previous => {
+                    self.tracks_shard_prev_epoch_from_prev_block(shard_id, prev_hash)
+                }
+                EpochSelection::Current => self.tracks_shard(shard_id, prev_hash),
+                EpochSelection::Next => {
+                    self.tracks_shard_next_epoch_from_prev_block(shard_id, prev_hash)
+                }
             },
         }
     }
@@ -212,6 +237,7 @@ impl ShardTracker {
         shard_id: ShardId,
     ) -> bool {
         let account_id = self.validator_signer.get().map(|v| v.validator_id().clone());
+        // Masks `EpochError` as `false`, see [`Self::cares_about_shard`] and #4936.
         self.cares_about_shard_in_epoch_from_prev_hash(
             account_id.as_ref(),
             prev_hash,
@@ -219,10 +245,56 @@ impl ShardTracker {
             true,
             EpochSelection::Previous,
         )
+        .unwrap_or(false)
+    }
+
+    /// All `ShardUId`s this client tracks in the current epoch at `parent_hash`.
+    pub fn tracked_shard_uids(
+        &self,
+        parent_hash: &CryptoHash,
+    ) -> Result<Vec<ShardUId>, EpochError> {
+        let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(parent_hash)?;
+        let shard_layout = self.epoch_manager.get_shard_layout(&epoch_id)?;
+        Ok(shard_layout
+            .shard_uids()
+            .filter(|shard_uid| self.cares_about_shard(parent_hash, shard_uid.shard_id()))
+            .collect())
+    }
+
+    /// Shards tracked this or next epoch. The "or next epoch" part keeps a shard
+    /// rotating in next epoch alive ahead of the boundary, so its per-shard state
+    /// is ready when the boundary arrives.
+    pub fn tracked_shard_uids_this_or_next_epoch(
+        &self,
+        parent_hash: &CryptoHash,
+    ) -> Result<Vec<ShardUId>, EpochError> {
+        let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(parent_hash)?;
+        let shard_layout = self.epoch_manager.get_shard_layout(&epoch_id)?;
+        Ok(shard_layout
+            .shard_uids()
+            .filter(|shard_uid| {
+                self.cares_about_shard_this_or_next_epoch(parent_hash, shard_uid.shard_id())
+            })
+            .collect())
     }
 
     /// Whether the client cares about some shard right now.
+    ///
+    /// Masks any `EpochError` from the underlying epoch lookup as `false` (#4936),
+    /// which can spuriously report "not tracked" on restart before epoch data is
+    /// available. Callers that need to distinguish a real lookup error from
+    /// "definitely not tracked" should use [`Self::cares_about_shard_checked`].
     pub fn cares_about_shard(&self, parent_hash: &CryptoHash, shard_id: ShardId) -> bool {
+        self.cares_about_shard_checked(parent_hash, shard_id).unwrap_or(false)
+    }
+
+    /// Like [`Self::cares_about_shard`] but surfaces the epoch-lookup error
+    /// instead of masking it as `false`.
+    pub fn cares_about_shard_checked(
+        &self,
+        parent_hash: &CryptoHash,
+        shard_id: ShardId,
+    ) -> Result<bool, EpochError> {
         let account_id = self.validator_signer.get().map(|v| v.validator_id().clone());
         self.cares_about_shard_in_epoch_from_prev_hash(
             account_id.as_ref(),
@@ -239,6 +311,7 @@ impl ShardTracker {
     /// change next epoch, return true if it cares about any shard that `shard_id` will split to
     pub fn will_care_about_shard(&self, parent_hash: &CryptoHash, shard_id: ShardId) -> bool {
         let account_id = self.validator_signer.get().map(|v| v.validator_id().clone());
+        // Masks `EpochError` as `false`, see [`Self::cares_about_shard`] and #4936.
         self.cares_about_shard_in_epoch_from_prev_hash(
             account_id.as_ref(),
             parent_hash,
@@ -246,6 +319,7 @@ impl ShardTracker {
             true,
             EpochSelection::Next,
         )
+        .unwrap_or(false)
     }
 
     /// Whether the client cares about some shard in this or next epoch.
@@ -271,21 +345,34 @@ impl ShardTracker {
         parent_hash: &CryptoHash,
         shard_id: ShardId,
     ) -> bool {
-        let cares_about_shard = self.cares_about_shard_in_epoch_from_prev_hash(
-            Some(account_id),
-            parent_hash,
-            shard_id,
-            false,
-            EpochSelection::Current,
-        );
-        let will_care_about_shard = self.cares_about_shard_in_epoch_from_prev_hash(
-            Some(account_id),
-            parent_hash,
-            shard_id,
-            false,
-            EpochSelection::Next,
-        );
+        // Masks `EpochError` as `false`, see [`Self::cares_about_shard`] and #4936.
+        let cares_about_shard = self
+            .cares_about_shard_in_epoch_from_prev_hash(
+                Some(account_id),
+                parent_hash,
+                shard_id,
+                false,
+                EpochSelection::Current,
+            )
+            .unwrap_or(false);
+        let will_care_about_shard = self
+            .cares_about_shard_in_epoch_from_prev_hash(
+                Some(account_id),
+                parent_hash,
+                shard_id,
+                false,
+                EpochSelection::Next,
+            )
+            .unwrap_or(false);
         cares_about_shard || will_care_about_shard
+    }
+
+    pub fn tracked_shards_config(&self) -> &TrackedShardsConfig {
+        &self.tracked_shards_config
+    }
+
+    pub fn epoch_manager(&self) -> &Arc<dyn EpochManagerAdapter> {
+        &self.epoch_manager
     }
 
     /// Returns whether the node is configured for all shards tracking.
@@ -293,10 +380,11 @@ impl ShardTracker {
         self.tracked_shards_config.tracks_all_shards()
     }
 
-    /// Returns whether the tracker configuration is valid for cold store. Currently it is only valid if it
-    /// tracks given non-empty subset of shards. Tracking based on `Accounts` is likely to work as well, but
-    /// this hasn't been fully tested or verified yet. Consider enabling support after proper validation.
-    pub fn is_valid_for_cold_store(&self) -> bool {
+    /// Returns whether the tracker is configured to track a non-empty subset of
+    /// shards. Currently only `AllShards` or a non-empty `Shards` list qualify.
+    /// Tracking based on `Accounts` is likely to work as well, but this hasn't
+    /// been fully tested or verified yet.
+    pub fn tracks_non_empty_subset_of_shards(&self) -> bool {
         self.tracked_shards_config.tracks_non_empty_subset_of_shards()
     }
 
@@ -348,7 +436,7 @@ impl ShardTracker {
         let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(parent_hash)?;
         let mut shards_to_sync = Vec::new();
         for shard_id in self.epoch_manager.shard_ids(&epoch_id)? {
-            if self.should_catch_up_shard(parent_hash, shard_id)? {
+            if self.should_catch_up_shard(parent_hash, shard_id) {
                 shards_to_sync.push(shard_id)
             }
         }
@@ -363,18 +451,14 @@ impl ShardTracker {
     /// We check that we didn't track it in T-1 because if so, and we're in the relatively rare case
     /// where we'll go from tracking it to not tracking it and back to tracking it in consecutive epochs,
     /// then we can just continue to apply chunks as if we were tracking it in epoch T, and there's no need to state sync.
-    fn should_catch_up_shard(
-        &self,
-        prev_hash: &CryptoHash,
-        shard_id: ShardId,
-    ) -> Result<bool, Error> {
+    fn should_catch_up_shard(&self, prev_hash: &CryptoHash, shard_id: ShardId) -> bool {
         // Won't care about it next epoch, no need to state sync it.
         if !self.will_care_about_shard(prev_hash, shard_id) {
-            return Ok(false);
+            return false;
         }
         // Currently tracking the shard, so no need to state sync it.
         if self.cares_about_shard(prev_hash, shard_id) {
-            return Ok(false);
+            return false;
         }
 
         // Now we need to state sync it unless we were tracking the parent in the previous epoch,
@@ -382,7 +466,7 @@ impl ShardTracker {
 
         let tracked_before =
             self.cared_about_shard_in_prev_epoch_from_prev_hash(prev_hash, shard_id);
-        Ok(!tracked_before)
+        !tracked_before
     }
 
     /// Return a StateSyncInfo that includes the information needed for syncing state for shards needed
@@ -490,49 +574,38 @@ fn check_if_descendant_of_tracked_shard_impl(
     epoch_id: &EpochId,
     epoch_manager: &Arc<dyn EpochManagerAdapter>,
 ) -> Result<bool, EpochError> {
-    let tracked_shards: HashSet<ShardUId> = tracked_shards.into_iter().cloned().collect();
-    let mut protocol_version = epoch_manager.get_epoch_protocol_version(epoch_id)?;
-    let mut shard_layout = epoch_manager.get_shard_layout_from_protocol_version(protocol_version);
-
-    // `ShardLayoutV3` stores all ancestor shards, not need to iterate through protocol versions
-    if let Some(ancestors) = shard_layout.ancestor_uids(shard_id) {
-        let ancestors = HashSet::from_iter(ancestors);
-        return Ok(!ancestors.is_disjoint(&tracked_shards));
-    }
+    let protocol_version = epoch_manager.get_epoch_protocol_version(epoch_id)?;
+    let shard_layout = epoch_manager.get_shard_layout(&epoch_id)?;
 
     let mut shard_uid = ShardUId::from_shard_id_and_layout(shard_id, &shard_layout);
     if tracked_shards.contains(&shard_uid) {
         // We explicitly track `shard_id` (the shard is a descendant of itself).
         return Ok(true);
     }
+
+    // `ShardLayoutV3` introduced storing all ancestor shards, no need to iterate through
+    // protocol versions
+    if let Some(ancestors) = shard_layout.ancestor_uids(shard_id) {
+        return Ok(ancestors.iter().any(|ancestor| tracked_shards.contains(ancestor)));
+    }
+
     // `shard_uid` does not belong to `tracked_shards`, but it might be a descendant of one.
-    // Iterate through all ancestors of `shard_uid` to see if any belong to `tracked_shards`.
-    let genesis_protocol_version = epoch_manager.genesis_protocol_version();
-    while protocol_version > genesis_protocol_version {
-        protocol_version -= 1;
-        let previous_protocol_version_shard_layout =
-            epoch_manager.get_shard_layout_from_protocol_version(protocol_version);
-        if previous_protocol_version_shard_layout == shard_layout {
-            // The `ShardLayout` hasn't changed, so we keep decrementing `protocol_version`.
-            continue;
-        }
-        // The `ShardLayout` changed after this protocol version — get the parent shard of `shard_uid`.
-        let Some(parent_shard_id) = shard_layout.try_get_parent_shard_id(shard_uid.shard_id())?
+    // Iterate through consecutive pairs of historical shard layouts (newest to oldest) to trace
+    // the ancestry. Each pair represents a resharding transition.
+    let layout_history = epoch_manager.get_shard_layout_history(protocol_version, None);
+    for window in layout_history.windows(2) {
+        let current_layout = &window[0];
+        let prev_layout = &window[1];
+        let Some(parent_shard_id) = current_layout.try_get_parent_shard_id(shard_uid.shard_id())?
         else {
             debug_assert!(
                 false,
-                "Parent shard is missing for shard {} in shard layout {:?}, protocol version {}",
-                shard_uid, shard_layout, protocol_version
+                "Parent shard is missing for shard {} in shard layout {:?}",
+                shard_uid, current_layout,
             );
             return Ok(false);
         };
-        // Update `shard_uid` and `shard_layout` to their parent `ShardUId` and `ShardLayout`.
-        shard_uid = ShardUId::from_shard_id_and_layout(
-            parent_shard_id,
-            &previous_protocol_version_shard_layout,
-        );
-        shard_layout = previous_protocol_version_shard_layout;
-        // Check whether the ancestor shard belongs to `tracked_shards`.
+        shard_uid = ShardUId::from_shard_id_and_layout(parent_shard_id, &prev_layout);
         if tracked_shards.contains(&shard_uid) {
             return Ok(true);
         }
@@ -566,11 +639,12 @@ mod tests {
 
     const DEFAULT_TOTAL_SUPPLY: Balance = Balance::from_yoctonear(1_000_000_000_000);
     const EPOCH_LENGTH: usize = 5;
+    const RESHARDING_BOUNDARY_ACCOUNT: &str = "boundary";
 
     // Initializes an epoch manager, optionally including epoch configs for two reshardings.
     fn get_epoch_manager(
         genesis_protocol_version: ProtocolVersion,
-        num_shards: u64,
+        base_shard_layout: ShardLayout,
         do_reshardings: bool,
     ) -> Arc<EpochManagerHandle> {
         let store = create_test_store();
@@ -581,7 +655,6 @@ mod tests {
             public_key: PublicKey::empty(KeyType::ED25519),
             amount: Balance::from_yoctonear(100),
         }];
-        let base_shard_layout = ShardLayout::multi_shard(num_shards, 0);
         let base_epoch_config = TestEpochConfigBuilder::new()
             .epoch_length(EPOCH_LENGTH as u64)
             .shard_layout(base_shard_layout.clone())
@@ -704,7 +777,8 @@ mod tests {
         // Two reshardings will happen, at `PROTOCOL_VERSION - 1` and `PROTOCOL_VERSION`.
         let genesis_pv = PROTOCOL_VERSION - 3;
         let intermediate_pv = PROTOCOL_VERSION - 2;
-        let epoch_manager = get_epoch_manager(genesis_pv, num_shards, true);
+        let epoch_manager =
+            get_epoch_manager(genesis_pv, ShardLayout::multi_shard(num_shards, 0), true);
 
         // Simulate two reshardings by producing fake blocks.
         let block_hashes = hash_range(EPOCH_LENGTH * 4);
@@ -867,11 +941,84 @@ mod tests {
         );
     }
 
+    // Splits the shard owning `RESHARDING_BOUNDARY_ACCOUNT` the way dynamic resharding does.
+    fn derive_split_shard_layout(base_shard_layout: &ShardLayout) -> ShardLayout {
+        base_shard_layout
+            .derive_v3(RESHARDING_BOUNDARY_ACCOUNT.parse().unwrap(), || {
+                vec![base_shard_layout.clone()]
+            })
+            .unwrap()
+    }
+
+    /// A shard is a descendant of itself, so a config naming a carried-over shard by its own
+    /// uid keeps tracking it across a split.
+    #[test]
+    fn test_track_carried_shard_by_own_shard_uid() {
+        let base_shard_layout = ShardLayout::multi_shard(3, 0);
+        let split_shard_layout = derive_split_shard_layout(&base_shard_layout);
+        // A shard the split left alone has no ancestors, and the split layout is where its uid
+        // comes from, so the config names it exactly as the tracker sees it.
+        let carried_shard_uid = split_shard_layout
+            .shard_uids()
+            .find(|shard_uid| {
+                split_shard_layout.ancestor_uids(shard_uid.shard_id()).unwrap().is_empty()
+            })
+            .expect("a shard carries over the split");
+        let epoch_manager = get_epoch_manager(PROTOCOL_VERSION, split_shard_layout, false);
+        let tracker = ShardTracker::new(
+            TrackedShardsConfig::Shards(vec![carried_shard_uid]),
+            epoch_manager,
+            MutableConfigValue::new(None, "validator_signer"),
+        );
+
+        assert_eq!(
+            tracker.get_tracked_shards_for_non_validator_in_epoch(&EpochId::default()).unwrap(),
+            vec![carried_shard_uid],
+        );
+    }
+
+    /// A config naming the shard that was split tracks its children after the split.
+    #[test]
+    fn test_track_children_of_split_shard_by_parent_shard_uid() {
+        let base_shard_layout = ShardLayout::multi_shard(3, 0);
+        let split_shard_layout = derive_split_shard_layout(&base_shard_layout);
+        let split_shard_id =
+            base_shard_layout.account_id_to_shard_id(&RESHARDING_BOUNDARY_ACCOUNT.parse().unwrap());
+        let children_shard_uids: HashSet<ShardUId> = split_shard_layout
+            .get_children_shards_uids(split_shard_id)
+            .expect("the split shard has children")
+            .into_iter()
+            .collect();
+        assert_eq!(children_shard_uids.len(), 2);
+        // The split layout stamps its own uid for the shard that was split, and that is the uid a
+        // config has to name to reach the children.
+        let child_shard_id = children_shard_uids.iter().next().unwrap().shard_id();
+        assert_ne!(child_shard_id, split_shard_id);
+        let ancestor_shard_uids = split_shard_layout.ancestor_uids(child_shard_id).unwrap();
+        let split_shard_uid = *ancestor_shard_uids.first().expect("a child has an ancestor");
+        let epoch_manager = get_epoch_manager(PROTOCOL_VERSION, split_shard_layout, false);
+        let tracker = ShardTracker::new(
+            TrackedShardsConfig::Shards(vec![split_shard_uid]),
+            epoch_manager,
+            MutableConfigValue::new(None, "validator_signer"),
+        );
+
+        assert_eq!(
+            tracker
+                .get_tracked_shards_for_non_validator_in_epoch(&EpochId::default())
+                .unwrap()
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            children_shard_uids,
+        );
+    }
+
     #[test]
     fn test_track_accounts() {
         let num_shards = 4;
         let shard_ids: Vec<ShardId> = (0..num_shards).map(ShardId::new).collect();
-        let epoch_manager = get_epoch_manager(PROTOCOL_VERSION, num_shards, false);
+        let epoch_manager =
+            get_epoch_manager(PROTOCOL_VERSION, ShardLayout::multi_shard(num_shards, 0), false);
         let shard_layout = epoch_manager.get_shard_layout(&EpochId::default()).unwrap();
         let tracked_accounts = vec!["test1".parse().unwrap(), "test2".parse().unwrap()];
         let tracker = ShardTracker::new(
@@ -897,7 +1044,8 @@ mod tests {
     fn test_track_all_shards() {
         let num_shards = 4;
         let shard_ids: Vec<ShardId> = (0..num_shards).map(ShardId::new).collect();
-        let epoch_manager = get_epoch_manager(PROTOCOL_VERSION, num_shards, false);
+        let epoch_manager =
+            get_epoch_manager(PROTOCOL_VERSION, ShardLayout::multi_shard(num_shards, 0), false);
         let tracker = ShardTracker::new(
             TrackedShardsConfig::AllShards,
             epoch_manager,
@@ -921,7 +1069,8 @@ mod tests {
         // Creates a ShardTracker that changes every epoch tracked shards.
         let num_shards = 4;
         let shard_ids: Vec<ShardId> = (0..num_shards).map(ShardId::new).collect();
-        let epoch_manager = get_epoch_manager(PROTOCOL_VERSION, num_shards, false);
+        let epoch_manager =
+            get_epoch_manager(PROTOCOL_VERSION, ShardLayout::multi_shard(num_shards, 0), false);
 
         let subset1: HashSet<ShardId> =
             HashSet::from([0, 1]).into_iter().map(ShardId::new).collect();

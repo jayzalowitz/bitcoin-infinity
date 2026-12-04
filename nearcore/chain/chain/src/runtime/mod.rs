@@ -1,14 +1,21 @@
 use crate::Error;
+use crate::runtime::metrics::{
+    DYNAMIC_RESHARDING_FIND_SPLIT_ERRORS, DYNAMIC_RESHARDING_MAX_NUMBER_OF_SHARDS,
+    DYNAMIC_RESHARDING_MEMORY_USAGE_THRESHOLD, DYNAMIC_RESHARDING_MIN_CHILD_MEMORY_USAGE,
+    DYNAMIC_RESHARDING_SHARD_MEMORY_USAGE, set_proposed_split_metrics,
+};
+use crate::runtime::signer_overlay::SignerOverlay;
 use crate::types::{
-    ApplyChunkBlockContext, ApplyChunkResult, ApplyChunkShardContext,
-    PrepareTransactionsBlockContext, PrepareTransactionsLimit, PreparedTransactions,
-    RuntimeAdapter, RuntimeStorageConfig, SkippedTransactions, StatePartValidationResult,
-    StateRootNodeValidationResult, StorageDataSource, Tip,
+    ApplyChunkBlockContext, ApplyChunkResult, ApplyChunkShardContext, HasContract,
+    PendingTxCheckResult, PrepareTransactionsBlockContext, PrepareTransactionsLimit,
+    PreparedTransactions, RuntimeAdapter, RuntimeStorageConfig, SkippedTransactions,
+    StatePartValidationResult, StateRootNodeValidationResult, StorageDataSource, Tip,
 };
 use errors::FromStateViewerErrors;
+use near_async::thread_pool::{background_runtime_tasks, contract_compilation_pool};
 use near_async::time::{Duration, Instant};
 use near_chain_configs::{GenesisConfig, MIN_GC_NUM_EPOCHS_TO_KEEP, ProtocolConfig};
-use near_crypto::PublicKey;
+use near_crypto::{PublicKey, PublicKeyHandle};
 use near_epoch_manager::shard_assignment::account_id_to_shard_id;
 use near_epoch_manager::{EpochManager, EpochManagerAdapter, EpochManagerHandle};
 use near_parameters::{RuntimeConfig, RuntimeConfigStore};
@@ -25,40 +32,43 @@ use near_primitives::hash::{CryptoHash, hash};
 use near_primitives::receipt::Receipt;
 use near_primitives::sandbox::state_patch::SandboxStatePatch;
 use near_primitives::shard_layout::{ShardLayout, ShardUId};
-use near_primitives::state_part::{PartId, StatePart};
-use near_primitives::transaction::{SignedTransaction, ValidatedTransaction};
+use near_primitives::state_part::{StatePart, StatePartId};
+use near_primitives::transaction::{NonceMode, SignedTransaction, ValidatedTransaction};
 use near_primitives::trie_split::TrieSplit;
 use near_primitives::types::{
     AccountId, Balance, BlockHeight, EpochHeight, EpochId, EpochInfoProvider, Gas, MerkleHash,
-    Nonce, NonceIndex, ShardId, StateRoot, StateRootNode,
+    Nonce, NumShards, ShardId, StateRoot, StateRootNode,
 };
-use near_primitives::version::{ProtocolFeature, ProtocolVersion};
+use near_primitives::version::{
+    ProtocolFeature, ProtocolVersion, clamp_to_supported_protocol_version,
+};
 use near_primitives::views::{
-    AccessKeyInfoView, CallResult, ContractCodeView, QueryRequest, QueryResponse,
-    QueryResponseKind, ViewStateResult,
+    AccessKeyInfoView, AccessKeyList, CallResult, ContractCodeView, GasKeyNoncesView, QueryRequest,
+    QueryResponse, QueryResponseKind, ViewStateResult,
 };
 use near_store::adapter::{StoreAdapter, StoreUpdateAdapter};
-use near_store::db::CLOUD_HEAD_KEY;
 use near_store::db::metadata::DbKind;
 use near_store::flat::FlatStorageManager;
-use near_store::trie::{FindSplitError, find_trie_split, total_mem_usage};
+use near_store::trie::{FindSplitError, SnapshotError, find_trie_split, total_mem_usage};
 use near_store::{
     ApplyStatePartResult, COLD_HEAD_KEY, DBCol, ShardTries, StateSnapshotConfig, Store, Trie,
     TrieConfig, TrieUpdate, WrappedTrieChanges, get_access_key, get_account, get_gas_key_nonce,
-    set_access_key, set_account, set_gas_key_nonce,
 };
 use near_vm_runner::ContractCode;
 use near_vm_runner::{ContractRuntimeCache, precompile_contract};
 use node_runtime::adapter::ViewRuntimeAdapter;
 use node_runtime::bitcoin_tx;
+use node_runtime::cache_warming::cache_keys_differ;
 use node_runtime::config::tx_cost;
 use node_runtime::state_viewer::{TrieViewer, ViewApplyState};
 use node_runtime::{
-    ApplyState, Runtime, SignedValidPeriodTransactions, TxVerdict, ValidatorAccountsUpdate,
-    get_signer_and_access_key, validate_transaction, verify_and_charge_gas_key_tx_ephemeral,
-    verify_and_charge_tx_ephemeral,
+    ApplyState, PendingConstraints, Runtime, SignedValidPeriodTransactions, TxAuthorization,
+    TxVerdict, ValidatorAccountsUpdate, get_signer_and_authorization_with_bitcoin,
+    validate_transaction, verify_and_charge_bootstrap_tx_ephemeral,
+    verify_and_charge_gas_key_tx_ephemeral, verify_and_charge_tx_ephemeral,
 };
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,10 +77,14 @@ use trie_update_wrapper::TrieUpdateWitnessSizeWrapper;
 
 pub mod errors;
 mod metrics;
+mod signer_overlay;
 pub mod test_utils;
 #[cfg(test)]
 mod tests;
 mod trie_update_wrapper;
+
+/// Max transactions taken from one group per visit when selecting a chunk batch.
+const MAX_TXS_PER_GROUP_PER_VISIT: usize = 256;
 
 /// Defines Nightshade state transition and validator rotation.
 /// TODO: this possibly should be merged with the runtime cargo or at least reconciled on the interfaces.
@@ -86,6 +100,22 @@ pub struct NightshadeRuntime {
     gc_num_epochs_to_keep: u64,
     state_parts_compression_lvl: i32,
     is_cloud_archival_writer: bool,
+    save_receipt_to_tx: bool,
+}
+
+/// Knobs threaded through to [`NightshadeRuntime::new`].
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeOptions {
+    /// True on nodes that mirror archival state to cloud storage.
+    pub is_cloud_archival_writer: bool,
+    /// Persist receipt-to-transaction origin mappings to disk.
+    pub save_receipt_to_tx: bool,
+}
+
+impl Default for RuntimeOptions {
+    fn default() -> Self {
+        Self { is_cloud_archival_writer: false, save_receipt_to_tx: true }
+    }
 }
 
 impl NightshadeRuntime {
@@ -95,21 +125,28 @@ impl NightshadeRuntime {
         genesis_config: &GenesisConfig,
         epoch_manager: Arc<EpochManagerHandle>,
         trie_viewer_state_size_limit: Option<u64>,
+        view_access_keys_limit: u32,
         max_gas_burnt_view: Option<Gas>,
         runtime_config_store: Option<RuntimeConfigStore>,
         gc_num_epochs_to_keep: u64,
         trie_config: TrieConfig,
         state_snapshot_config: StateSnapshotConfig,
         state_parts_compression_lvl: i32,
-        is_cloud_archival_writer: bool,
+        options: RuntimeOptions,
     ) -> Arc<Self> {
+        let RuntimeOptions { is_cloud_archival_writer, save_receipt_to_tx } = options;
         let runtime_config_store = match runtime_config_store {
             Some(store) => store,
             None => RuntimeConfigStore::for_chain_id(&genesis_config.chain_id),
         };
 
         let runtime = Runtime::new();
-        let trie_viewer = TrieViewer::new(trie_viewer_state_size_limit, max_gas_burnt_view);
+        let trie_viewer = TrieViewer::new(
+            runtime_config_store.clone(),
+            trie_viewer_state_size_limit,
+            view_access_keys_limit,
+            max_gas_burnt_view,
+        );
         let flat_storage_manager = FlatStorageManager::new(store.flat_store());
         let tries = ShardTries::new(
             store.trie_store(),
@@ -138,6 +175,7 @@ impl NightshadeRuntime {
             gc_num_epochs_to_keep: gc_num_epochs_to_keep.max(MIN_GC_NUM_EPOCHS_TO_KEEP),
             state_parts_compression_lvl,
             is_cloud_archival_writer,
+            save_receipt_to_tx,
         })
     }
 
@@ -174,10 +212,9 @@ impl NightshadeRuntime {
         state_patch: SandboxStatePatch,
     ) -> Result<ApplyChunkResult, Error> {
         let ApplyChunkBlockContext {
-            block_type: _,
+            block_type,
             height: block_height,
             ref prev_block_hash,
-            ref last_final_block_hash,
             block_timestamp,
             gas_price,
             random_seed,
@@ -185,12 +222,15 @@ impl NightshadeRuntime {
             bandwidth_requests,
         } = block;
         let ApplyChunkShardContext {
-            shard_id,
+            shard_uid,
             last_validator_proposals,
             gas_limit,
             is_new_chunk,
             on_post_state_ready,
+            // Held until end of fn so the memtrie root stays alive.
+            memtrie_pin: _memtrie_pin,
         } = chunk;
+        let shard_id = shard_uid.shard_id();
         let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(prev_block_hash)?;
         let validator_accounts_update = {
             let epoch_manager = self.epoch_manager.read();
@@ -247,7 +287,7 @@ impl NightshadeRuntime {
 
         let config = self.runtime_config_store.get_config(current_protocol_version);
         let epoch_config = self.epoch_manager.get_epoch_config(&epoch_id)?;
-        let proposed_split = self.check_dynamic_resharding(
+        let proposed_split = self.compute_proposed_split(
             &trie,
             shard_id,
             &epoch_id,
@@ -255,8 +295,12 @@ impl NightshadeRuntime {
             &epoch_config,
             block_height,
             prev_block_hash,
-            last_final_block_hash,
         )?;
+        if apply_reason == ApplyChunkReason::UpdateTrackedShard
+            && ProtocolFeature::DynamicResharding.enabled(current_protocol_version)
+        {
+            set_proposed_split_metrics(shard_uid, proposed_split.as_ref());
+        }
 
         tracing::debug!(
             target: "runtime",
@@ -266,6 +310,20 @@ impl NightshadeRuntime {
             is_first_block_of_version
         );
 
+        let save_receipt_to_tx =
+            self.save_receipt_to_tx && apply_reason == ApplyChunkReason::UpdateTrackedShard;
+        // Detect an upcoming protocol upgrade that would invalidate the
+        // compiled-contract cache, and surface the next epoch's wasm_config.
+        let next_wasm_config = self
+            .epoch_manager
+            .get_next_epoch_protocol_version_from_prev_block(prev_block_hash)
+            .ok()
+            .filter(|next_pv| *next_pv != current_protocol_version)
+            .and_then(|next_pv| {
+                let next = Arc::clone(&self.runtime_config_store.get_config(next_pv).wasm_config);
+                cache_keys_differ(Arc::clone(&config.wasm_config), Arc::clone(&next))
+                    .then_some(next)
+            });
         let apply_state = ApplyState {
             apply_reason,
             block_height,
@@ -279,8 +337,10 @@ impl NightshadeRuntime {
             random_seed,
             current_protocol_version,
             config: config.clone(),
+            next_wasm_config,
             cache: Some(self.compiled_contract_cache.handle()),
             is_new_chunk,
+            save_receipt_to_tx,
             congestion_info,
             bandwidth_requests,
             trie_access_tracker_state: Default::default(),
@@ -304,13 +364,31 @@ impl NightshadeRuntime {
                     tracing::warn!(?err, "invalid tx");
                     Error::InvalidTransactions
                 }
+                // An optimistic apply may run on receipts from a chunk that nobody has validated, so
+                // a forged receipt can break any invariant of the application. Its result is dropped on
+                // error and the block is applied again, which aborts if the state is really corrupted.
+                RuntimeError::UnexpectedIntegerOverflow(reason) if block_type.is_optimistic() => {
+                    Error::InvalidReceipt(format!("unexpected integer overflow: {reason}"))
+                }
+                RuntimeError::StorageError(StorageError::StorageInconsistentState(reason))
+                    if block_type.is_optimistic() =>
+                {
+                    Error::InvalidReceipt(format!("inconsistent state: {reason}"))
+                }
+                RuntimeError::ExecutionInvariantBroken(reason) if block_type.is_optimistic() => {
+                    Error::InvalidReceipt(format!("execution invariant broken: {reason}"))
+                }
                 // TODO(#2152): process gracefully
                 RuntimeError::UnexpectedIntegerOverflow(reason) => {
                     panic!("RuntimeError::UnexpectedIntegerOverflow {reason}")
                 }
+                RuntimeError::ExecutionInvariantBroken(reason) => {
+                    panic!("RuntimeError::ExecutionInvariantBroken {reason}")
+                }
                 RuntimeError::StorageError(e) => Error::StorageError(e),
-                // TODO(#2152): process gracefully
-                RuntimeError::ReceiptValidationError(e) => panic!("{}", e),
+                // Incoming receipts are not validated by the nodes that don't track the source
+                // shard, so a malicious chunk producer can get an invalid one here.
+                RuntimeError::ReceiptValidationError(e) => Error::InvalidReceipt(e.to_string()),
                 RuntimeError::ValidatorError(e) => e.into(),
             })?;
         let elapsed = instant.elapsed();
@@ -324,20 +402,28 @@ impl NightshadeRuntime {
             .observe(elapsed.as_secs_f64());
         let shard_label = shard_id.to_string();
         metrics::DELAYED_RECEIPTS_COUNT
-            .with_label_values(&[&shard_label])
+            .with_label_values(&[shard_label.as_str()])
             .set(apply_result.delayed_receipts_count as i64);
         if let Some(mut metrics) = apply_result.metrics {
             metrics.report(&shard_label);
         }
 
-        let total_balance_burnt = apply_result
+        let burnt = apply_result
             .stats
             .balance
             .tx_burnt_amount
             .checked_add(apply_result.stats.balance.other_burnt_amount)
-            .and_then(|result| result.checked_add(apply_result.stats.balance.slashed_burnt_amount))
+            .and_then(|r| r.checked_add(apply_result.stats.balance.slashed_burnt_amount))
             .ok_or_else(|| {
                 Error::Other("Integer overflow during burnt balance summation".to_string())
+            })?;
+
+        // Theoretically this may become negative but the subsidized amount is many orders
+        // of magnitude lower than the burned amount for each promise, so it should not
+        // happen.
+        let total_balance_burnt =
+            burnt.checked_sub(apply_result.stats.balance.subsidized_amount).ok_or_else(|| {
+                Error::Other("subsidized amount exceeds total burnt balance".to_string())
             })?;
 
         let shard_uid = self.get_shard_uid_from_prev_hash(shard_id, prev_block_hash)?;
@@ -366,6 +452,7 @@ impl NightshadeRuntime {
             contract_updates: apply_result.contract_updates,
             stats: apply_result.stats,
             proposed_split,
+            receipt_to_tx: apply_result.receipt_to_tx,
         };
 
         Ok(result)
@@ -396,11 +483,8 @@ impl NightshadeRuntime {
         // the GC not to run regardless of what we return here.
         let kind = self.store.get_db_kind();
         if let Some(DbKind::Hot) = kind {
-            let Some(cold_head_epoch_start_height) = get_epoch_start_height_from_archival_head(
-                &self.store,
-                &epoch_manager,
-                COLD_HEAD_KEY,
-            )?
+            let Some(cold_head_epoch_start_height) =
+                get_epoch_start_height_from_cold_head(&self.store, &epoch_manager)?
             else {
                 // If kind is DbKind::Hot but cold_head is not set, it means the initial cold storage
                 // migration has not finished yet, in which case we should not garbage collect anything.
@@ -409,17 +493,15 @@ impl NightshadeRuntime {
             gc_stop_height = gc_stop_height.min(cold_head_epoch_start_height);
         }
 
-        // Analogous to split storage cold DB: if the cloud archival writer is enabled, we check the cloud
-        // archival head and update `gc_stop_height` to the minimum.
+        // Analogous to split storage cold DB: if the cloud archival writer is enabled, we check the
+        // latest fully-archived epoch and update `gc_stop_height` to the minimum.
         if self.is_cloud_archival_writer {
-            let Some(cloud_head_epoch_start_height) = get_epoch_start_height_from_archival_head(
-                &self.store,
-                &epoch_manager,
-                CLOUD_HEAD_KEY,
-            )?
+            let Some(cloud_head_epoch_start_height) =
+                get_epoch_start_height_from_cloud_head_prev_epoch(&self.store, &epoch_manager)?
             else {
                 return Err(Error::DBNotFoundErr(
-                    "Cloud archival writer is configured, but CLOUD_HEAD is missing".into(),
+                    "Cloud archival writer is configured, but CLOUD_WRITER_PREV_EPOCH_END is missing"
+                        .into(),
                 ));
             };
             gc_stop_height = gc_stop_height.min(cloud_head_epoch_start_height);
@@ -433,12 +515,12 @@ impl NightshadeRuntime {
         shard_id: ShardId,
         prev_hash: &CryptoHash,
         state_root: &StateRoot,
-        part_id: PartId,
+        part_id: StatePartId,
     ) -> Result<StatePart, Error> {
         let _span = tracing::debug_span!(
             target: "runtime",
             "obtain_state_part",
-            part_id = part_id.idx,
+            part_idx = part_id.index,
             %shard_id,
             %prev_hash,
             num_parts = part_id.total)
@@ -460,31 +542,34 @@ impl NightshadeRuntime {
         );
         let partial_state = match trie_nodes {
             Ok(partial_state) => partial_state,
+            // Expected while a snapshot is being created; the caller retries.
+            Err(err @ SnapshotError::LockWouldBlock) => {
+                tracing::debug!(target: "runtime", %shard_id, part_id.index, part_id.total, %prev_hash, %state_root, "state snapshot is locked, will retry");
+                return Err(StorageError::from(err).into());
+            }
             Err(err) => {
-                tracing::error!(target: "runtime", ?err, part_id.idx, part_id.total, %prev_hash, %state_root, %shard_id, "can't get trie nodes for state part");
-                return Err(err.into());
+                tracing::error!(target: "runtime", ?err, part_id.index, part_id.total, %prev_hash, %state_root, %shard_id, "can't get trie nodes for state part");
+                return Err(StorageError::from(err).into());
             }
         };
-        let protocol_version = self.epoch_manager.get_epoch_protocol_version(&epoch_id)?;
-        let state_part = StatePart::from_partial_state(
-            partial_state,
-            protocol_version,
-            self.state_parts_compression_lvl,
-        );
+        let state_part =
+            StatePart::from_partial_state(partial_state, self.state_parts_compression_lvl);
         Ok(state_part)
     }
 
     fn validate_state_part_impl(
         &self,
         state_root: &StateRoot,
-        part_id: PartId,
+        part_id: StatePartId,
         part: &StatePart,
     ) -> StatePartValidationResult {
-        let partial_state = part.to_partial_state();
-        let Ok(partial_state) = part.to_partial_state() else {
-            // Deserialization error means we've got the data from malicious peer
-            tracing::error!(target: "state-parts", ?partial_state, "state part deserialization error");
-            return StatePartValidationResult::Invalid;
+        let partial_state = match part.to_partial_state() {
+            Ok(partial_state) => partial_state,
+            Err(err) => {
+                // Deserialization error means we've got the data from malicious peer
+                tracing::error!(target: "state-parts", ?err, "state part deserialization error");
+                return StatePartValidationResult::Invalid;
+            }
         };
         match Trie::validate_state_part(state_root, part_id, partial_state) {
             Ok(_) => StatePartValidationResult::Valid,
@@ -521,10 +606,10 @@ impl NightshadeRuntime {
         })
     }
 
-    /// Check if dynamic resharding should be scheduled for the given shard.
-    /// The `epoch_id` and `protocol_version` are at `prev_block_hash`.
-    /// Will only trigger if the current block is the last block of the epoch.
-    fn check_dynamic_resharding(
+    /// Check if dynamic resharding should be scheduled for the given shard and compute the trie
+    /// split. Returns `Some(TrieSplit)` if the shard should be split, `None` otherwise.
+    /// Called during `apply_transactions` for every chunk application.
+    fn compute_proposed_split(
         &self,
         shard_trie: &Trie,
         shard_id: ShardId,
@@ -533,47 +618,76 @@ impl NightshadeRuntime {
         epoch_config: &EpochConfig,
         height: BlockHeight,
         prev_block_hash: &CryptoHash,
-        last_final_block_hash: &CryptoHash,
     ) -> Result<Option<TrieSplit>, Error> {
         if !ProtocolFeature::DynamicResharding.enabled(protocol_version) {
             return Ok(None);
         }
-        if !self.epoch_manager.is_produced_block_last_in_epoch(
-            height,
-            prev_block_hash,
-            last_final_block_hash,
-        )? {
-            return Ok(None);
-        }
-        let shard_layout = self.epoch_manager.get_shard_layout(epoch_id)?;
-
-        // TODO(dynamic_resharding): Check how many epochs since last resharding
 
         let Some(config) = epoch_config.dynamic_resharding_config() else {
-            tracing::error!(target: "runtime", "dynamic resharding config missing");
             return Ok(None);
         };
+
+        if !self.epoch_manager.is_next_block_possibly_last_in_epoch(height, prev_block_hash)? {
+            return Ok(None);
+        }
+
+        if !self.epoch_manager.can_reshard(prev_block_hash, config.min_epochs_between_resharding)? {
+            return Ok(None);
+        }
+
+        let shard_layout = self.epoch_manager.get_shard_layout(epoch_id)?;
+        let shard_uid = ShardUId::from_shard_id_and_layout(shard_id, &shard_layout);
         match check_dynamic_resharding(shard_trie, shard_id, shard_layout, config) {
             Err(FindSplitError::Storage(err)) => Err(err)?,
             Err(err) => {
+                DYNAMIC_RESHARDING_FIND_SPLIT_ERRORS
+                    .with_label_values(&[&shard_uid.to_string()])
+                    .inc();
                 tracing::error!(target: "runtime", ?shard_id, ?err, "dynamic resharding check failed");
                 Ok(None)
             }
             Ok(split) => Ok(split),
         }
     }
+
+    fn query_epoch_info(
+        &self,
+        epoch_id: &EpochId,
+        block_height: BlockHeight,
+        block_hash: CryptoHash,
+    ) -> Result<(EpochHeight, ProtocolVersion), crate::near_chain_primitives::error::QueryError>
+    {
+        let epoch_manager = self.epoch_manager.read();
+        let epoch_info = epoch_manager.get_epoch_info(epoch_id).map_err(|err| {
+            crate::near_chain_primitives::error::QueryError::from_epoch_error(
+                err,
+                block_height,
+                block_hash,
+            )
+        })?;
+        Ok((epoch_info.epoch_height(), epoch_info.protocol_version()))
+    }
 }
 
-fn get_epoch_start_height_from_archival_head(
+fn get_epoch_start_height_from_cold_head(
     store: &Store,
     epoch_manager: &EpochManager,
-    archival_head_key: &[u8],
 ) -> Result<Option<BlockHeight>, Error> {
-    let Some(archival_head) = store.get_ser::<Tip>(DBCol::BlockMisc, archival_head_key) else {
+    let Some(cold_head) = store.get_ser::<Tip>(DBCol::BlockMisc, COLD_HEAD_KEY) else {
         return Ok(None);
     };
-    let archival_head_hash = archival_head.last_block_hash;
-    let epoch_start_height = epoch_manager.get_epoch_start_height(&archival_head_hash)?;
+    let epoch_start_height = epoch_manager.get_epoch_start_height(&cold_head.last_block_hash)?;
+    Ok(Some(epoch_start_height))
+}
+
+fn get_epoch_start_height_from_cloud_head_prev_epoch(
+    store: &Store,
+    epoch_manager: &EpochManager,
+) -> Result<Option<BlockHeight>, Error> {
+    let Some(prev_epoch_end) = store.cloud_archival_store().writer_prev_epoch_end() else {
+        return Ok(None);
+    };
+    let epoch_start_height = epoch_manager.get_epoch_start_height(&prev_epoch_end)?;
     Ok(Some(epoch_start_height))
 }
 
@@ -623,10 +737,8 @@ impl RuntimeAdapter for NightshadeRuntime {
         self.tries.get_flat_storage_manager()
     }
 
-    // TODO(dynamic_resharding): remove this method
-    fn get_shard_layout(&self, protocol_version: ProtocolVersion) -> ShardLayout {
-        let epoch_manager = self.epoch_manager.read();
-        epoch_manager.get_shard_layout_from_protocol_version(protocol_version)
+    fn get_shard_limit(&self, protocol_version: ProtocolVersion) -> NumShards {
+        self.epoch_manager.read().get_epoch_config(protocol_version).max_num_shards()
     }
 
     fn validate_tx(
@@ -673,6 +785,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         state_root: StateRoot,
         validated_tx: &ValidatedTransaction,
         current_protocol_version: ProtocolVersion,
+        pending_constraints: &PendingConstraints,
     ) -> Result<(), InvalidTxError> {
         let runtime_config = self.runtime_config_store.get_config(current_protocol_version);
         let tx = validated_tx.to_tx();
@@ -680,90 +793,66 @@ impl RuntimeAdapter for NightshadeRuntime {
         let shard_uid = shard_layout
             .account_id_to_shard_uid(validated_tx.to_signed_tx().transaction.signer_id());
         let trie = self.tries.get_trie_for_shard(shard_uid, state_root);
-
-        let signer_and_access_key = get_signer_and_access_key(&trie, &validated_tx).or_else(|err| {
-            if !matches!(
-                err,
-                InvalidTxError::InvalidAccessKeyError(near_primitives::errors::InvalidAccessKeyError::AccessKeyNotFound { .. })
-            ) {
-                return Err(err);
-            }
-
-            let signer_id = tx.signer_id();
-            if !bitcoin_tx::is_bitcoin_address(signer_id) {
-                return Err(err);
-            }
-
-            let tx_hash = validated_tx.get_hash();
-            let signature = &validated_tx.to_signed_tx().signature;
-            let (recovered_public_key, _) = bitcoin_tx::recover_secp256k1_signature(
-                tx_hash.as_ref(),
-                signature,
-            )
-            .map_err(|_| InvalidTxError::InvalidSignature)?;
-
-            if &recovered_public_key != tx.public_key() {
-                return Err(InvalidTxError::InvalidSignature);
-            }
-
-            let near_crypto::PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
-                return Err(InvalidTxError::InvalidSignature);
-            };
-            let derived_addresses = near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(secp_key);
-            if !derived_addresses.iter().any(|addr| addr == signer_id.as_str()) {
-                return Err(InvalidTxError::InvalidSignature);
-            }
-
-            let signer = get_account(&trie, signer_id)?
-                .ok_or_else(|| InvalidTxError::SignerDoesNotExist { signer_id: signer_id.clone() })?;
-
-            Ok((signer, AccessKey::full_access()))
-        })?;
-
-        let (signer, mut access_key) = signer_and_access_key;
+        let (signer, authorization) = get_signer_and_authorization_with_bitcoin(
+            &trie,
+            validated_tx,
+            runtime_config,
+            current_protocol_version,
+            None,
+        )?;
+        let updated = bitcoin_tx::verify_pq_authorization(&signer, authorization.access_key(), tx)?;
+        let signer = updated.as_ref().unwrap_or(&signer);
         // Here we do not know which block the transaction will be included and
         // therefore use `None` as `block_height` to skip the check on the nonce
         // upper bound.
         let block_height: Option<BlockHeight> = None;
-        if let Some(nonce_index) = tx.nonce().nonce_index() {
-            let current_nonce =
-                get_gas_key_nonce(&trie, tx.signer_id(), tx.public_key(), nonce_index)?
-                    .ok_or_else(|| {
-                        let num_nonces = access_key
-                            .gas_key_info()
-                            .map_or(0, |gas_key_info| gas_key_info.num_nonces);
-                        InvalidTxError::InvalidNonceIndex {
-                            tx_nonce_index: Some(nonce_index),
-                            num_nonces,
-                        }
-                    })?;
-            match verify_and_charge_gas_key_tx_ephemeral(
+
+        let verdict = match authorization {
+            TxAuthorization::AccessKey(access_key) => verify_and_charge_tx_ephemeral(
                 runtime_config,
-                &signer,
+                signer,
                 &access_key,
-                current_nonce,
-                &tx,
+                tx,
                 &cost,
                 block_height,
-            ) {
-                TxVerdict::Success(_) => Ok(()),
-                TxVerdict::DepositFailed { error, .. } | TxVerdict::Failed(error) => Err(error),
+                pending_constraints,
+            ),
+            TxAuthorization::GasKey { access_key, nonce_index } => {
+                let current_nonce =
+                    get_gas_key_nonce(&trie, tx.signer_id(), tx.public_key(), nonce_index)?
+                        .ok_or_else(|| {
+                            let num_nonces = access_key
+                                .gas_key_info()
+                                .map_or(0, |gas_key_info| gas_key_info.num_nonces);
+                            InvalidTxError::InvalidNonceIndex {
+                                tx_nonce_index: Some(nonce_index),
+                                num_nonces,
+                            }
+                        })?;
+                verify_and_charge_gas_key_tx_ephemeral(
+                    runtime_config,
+                    signer,
+                    &access_key,
+                    current_nonce,
+                    tx,
+                    &cost,
+                    block_height,
+                    pending_constraints,
+                )
             }
-        } else {
-            match verify_and_charge_tx_ephemeral(
+            TxAuthorization::SelfSignedStateInit => verify_and_charge_bootstrap_tx_ephemeral(
                 runtime_config,
-                &signer,
-                &mut access_key,
-                &tx,
+                signer,
+                tx,
                 &cost,
                 block_height,
-                current_protocol_version,
-            ) {
-                TxVerdict::Success(_) => Ok(()),
-                TxVerdict::Failed(error) => Err(error),
-                // verify_and_charge_tx_ephemeral never returns DepositFailed.
-                TxVerdict::DepositFailed { .. } => unreachable!(),
-            }
+                pending_constraints,
+            ),
+        };
+
+        match verdict {
+            TxVerdict::Success(_) => Ok(()),
+            TxVerdict::DepositFailed { error, .. } | TxVerdict::Failed(error) => Err(error),
         }
     }
 
@@ -785,6 +874,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         prev_block: PrepareTransactionsBlockContext,
         transaction_groups: &mut dyn TransactionGroupIterator,
         chain_validate: &dyn Fn(&SignedTransaction) -> bool,
+        validate_tx_ttl: &dyn Fn(&SignedTransaction) -> bool,
         time_limit: Option<Duration>,
     ) -> Result<PreparedTransactions, Error> {
         let shard_uid = self.get_shard_uid_from_epoch_id(shard_id, &prev_block.next_epoch_id)?;
@@ -819,7 +909,9 @@ impl RuntimeAdapter for NightshadeRuntime {
             prev_block,
             transaction_groups,
             chain_validate,
+            validate_tx_ttl,
             HashSet::new(),
+            &mut PendingTxCheckResult::always_admit(),
             time_limit,
             None,
         ) // skip_tx_hashes is empty, so there will be no skipped transactions
@@ -849,7 +941,9 @@ impl RuntimeAdapter for NightshadeRuntime {
         prev_block: PrepareTransactionsBlockContext,
         transaction_groups: &mut dyn TransactionGroupIterator,
         chain_validate: &dyn Fn(&SignedTransaction) -> bool,
+        validate_tx_ttl: &dyn Fn(&SignedTransaction) -> bool,
         skip_tx_hashes: HashSet<CryptoHash>,
+        check_pending: &mut dyn FnMut(&SignedTransaction, HasContract) -> PendingTxCheckResult,
         time_limit: Option<Duration>,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(PreparedTransactions, SkippedTransactions), Error> {
@@ -865,7 +959,10 @@ impl RuntimeAdapter for NightshadeRuntime {
         // invalid transactions to be included.
         let next_block_height = prev_block.height + 1;
 
-        let mut state_update = TrieUpdateWitnessSizeWrapper::new(storage);
+        // Interim updates for accounts and nonces are written to signer_overlay,
+        // not back to the state_update.
+        let state_update = TrieUpdateWitnessSizeWrapper::new(storage);
+        let mut signer_overlay = SignerOverlay::new();
 
         // Total amount of gas burnt for converting transactions towards receipts.
         let mut total_gas_burnt = Gas::ZERO;
@@ -915,23 +1012,51 @@ impl RuntimeAdapter for NightshadeRuntime {
                 }
             }
 
-            // Cache for signer account and access key, reused within the same transaction group.
-            // For gas key transactions, also caches the current nonce and its index.
-            struct SignerCache {
-                account_id: AccountId,
-                account: Account,
-                access_key: AccessKey,
-                public_key: PublicKey,
-                gas_key_nonce: Option<(NonceIndex, Nonce)>,
-            }
-            let mut signer_cache: Option<SignerCache> = None;
+            // Transactions taken from this group so far this visit.
+            let mut examined_from_group = 0usize;
 
-            // Take a single transaction from this transaction group
+            // Take transactions from this transaction group.
             while let Some(tx_peek) = transaction_group_iter.peek_next() {
+                examined_from_group += 1;
+                if MAX_TXS_PER_GROUP_PER_VISIT < examined_from_group {
+                    break;
+                }
+
+                // The time limit has to be checked here and not only between
+                // groups. Everything below is work per *peeked* transaction, and a
+                // transaction that ends up rejected pays for none of it: it burns
+                // no gas and never advances `total_size`, so it is invisible to
+                // both budgets above. `MAX_TXS_PER_GROUP_PER_VISIT` bounds the
+                // iterations, not the work, since the cost of a peek scales with
+                // the transaction's payload.
+                if let Some(time_limit) = &time_limit
+                    && start_time.elapsed() >= *time_limit
+                {
+                    prepared_transactions.limited_by = PrepareTransactionsLimit::Time;
+                    break 'add_txs_loop;
+                }
+
                 // Stop adding transactions if the size limit would be exceeded
-                if total_size.saturating_add(tx_peek.get_size()) > size_limit as u64 {
+                if total_size.saturating_add(tx_peek.size_for_limits(protocol_version))
+                    > size_limit as u64
+                {
                     prepared_transactions.limited_by = PrepareTransactionsLimit::Size;
                     break 'add_txs_loop;
+                }
+
+                // Nonce gap check: if the tx requires sequential nonces and
+                // there is a gap, leave it in the pool for a future block
+                // rather than popping and discarding it.
+                let current_nonce =
+                    gap_check_nonce(&state_update.trie_update.trie, &signer_overlay, tx_peek)?;
+                if let Some(current_nonce) = current_nonce
+                    && tx_peek.nonce().nonce() > current_nonce.saturating_add(1)
+                {
+                    if !validate_tx_ttl(tx_peek.to_signed_tx()) {
+                        transaction_group_iter.next();
+                        continue;
+                    }
+                    break;
                 }
 
                 // Take the transaction out of the pool. Please take note that
@@ -967,87 +1092,30 @@ impl RuntimeAdapter for NightshadeRuntime {
                     continue;
                 }
 
-                let signer_id = validated_tx.signer_id();
                 let nonce_index = validated_tx.nonce().nonce_index();
-                let tx_nonce = validated_tx.nonce().nonce();
-                let cache = match &mut signer_cache {
-                    Some(cache) => {
-                        // Check that the cached signer matches the current transaction
-                        debug_assert_eq!(signer_id, &cache.account_id);
-                        debug_assert_eq!(nonce_index, cache.gas_key_nonce.map(|(idx, _)| idx));
-                        cache
-                    }
-                    None => {
-                        let account = match get_account(&state_update, signer_id) {
-                            Ok(Some(account)) => account,
-                            Ok(None) | Err(_) => return Err(Error::InvalidTransactions),
-                        };
-                        let access_key =
-                            match get_access_key(&state_update, signer_id, validated_tx.public_key())
-                            {
-                                Ok(Some(access_key)) => access_key,
-                                Ok(None) if bitcoin_tx::is_bitcoin_address(signer_id) => {
-                                    let tx_hash = validated_tx.get_hash();
-                                    let signature = &validated_tx.to_signed_tx().signature;
-                                    let (recovered_public_key, _) =
-                                        bitcoin_tx::recover_secp256k1_signature(
-                                            tx_hash.as_ref(),
-                                            signature,
-                                        )
-                                        .map_err(|_| Error::InvalidTransactions)?;
-
-                                    if &recovered_public_key != validated_tx.public_key() {
-                                        return Err(Error::InvalidTransactions);
-                                    }
-
-                                    let PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
-                                        return Err(Error::InvalidTransactions);
-                                    };
-                                    let derived_addresses =
-                                        near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(
-                                            secp_key,
-                                        );
-                                    if !derived_addresses
-                                        .iter()
-                                        .any(|address| address == signer_id.as_str())
-                                    {
-                                        return Err(Error::InvalidTransactions);
-                                    }
-
-                                    let mut access_key = AccessKey::full_access();
-                                    access_key.nonce = tx_nonce
-                                        .saturating_div(
-                                            AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER,
-                                        )
-                                        .saturating_mul(
-                                            AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER,
-                                        );
-                                    access_key
-                                }
-                                Ok(None) | Err(_) => return Err(Error::InvalidTransactions),
-                            };
-                        // For gas key transactions, also load the gas key nonce
-                        let gas_key_nonce = if let Some(idx) = nonce_index {
-                            let nonce = get_gas_key_nonce(
-                                &state_update,
-                                signer_id,
-                                validated_tx.public_key(),
-                                idx,
-                            );
-                            let nonce = nonce.transpose().and_then(|v| v.ok());
-                            Some((idx, nonce.ok_or(Error::InvalidTransactions)?))
-                        } else {
-                            None
-                        };
-                        signer_cache.insert(SignerCache {
-                            account_id: signer_id.clone(),
-                            account,
-                            access_key,
-                            public_key: validated_tx.public_key().clone(),
-                            gas_key_nonce,
-                        })
-                    }
+                let Some((account, key_entry)) = signer_overlay.get_or_load_entry_mut(
+                    &state_update,
+                    validated_tx.signer_id(),
+                    validated_tx.public_key(),
+                    nonce_index,
+                )?
+                else {
+                    tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), "discarding transaction whose signer state is missing");
+                    rejected_invalid_tx += 1;
+                    continue;
                 };
+
+                // Check pending transaction queue constraints.
+                let has_contract =
+                    if account.contract().is_some() { HasContract::Yes } else { HasContract::No };
+                let pending_constraints =
+                    match check_pending(validated_tx.to_signed_tx(), has_contract) {
+                        PendingTxCheckResult::Admit(constraints) => constraints,
+                        PendingTxCheckResult::Skip => {
+                            skipped_transactions.push(validated_tx);
+                            continue;
+                        }
+                    };
 
                 let cost = match tx_cost(
                     runtime_config,
@@ -1061,36 +1129,113 @@ impl RuntimeAdapter for NightshadeRuntime {
                         continue;
                     }
                 };
-                let verdict = if let Some((_, current_nonce)) = cache.gas_key_nonce {
-                    verify_and_charge_gas_key_tx_ephemeral(
-                        runtime_config,
-                        &cache.account,
-                        &cache.access_key,
-                        current_nonce,
-                        validated_tx.to_tx(),
-                        &cost,
-                        Some(next_block_height),
-                    )
-                } else {
-                    verify_and_charge_tx_ephemeral(
-                        runtime_config,
-                        &cache.account,
-                        &mut cache.access_key,
-                        validated_tx.to_tx(),
-                        &cost,
+                let tx = validated_tx.to_tx();
+                let recovered = if key_entry.access_key.is_none()
+                    && nonce_index.is_none()
+                    && bitcoin_tx::is_bitcoin_address(tx.signer_id())
+                {
+                    match bitcoin_tx::bitcoin_access_key_for_transaction(
+                        validated_tx.to_signed_tx(),
                         Some(next_block_height),
                         protocol_version,
-                    )
+                    ) {
+                        Ok(key) => Some(key),
+                        Err(error) => {
+                            tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), ?error, "discarding transaction with invalid Bitcoin access key");
+                            rejected_invalid_tx += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let first_use_account = if let Some(key) = &recovered {
+                    match bitcoin_tx::account_with_bitcoin_access_key(
+                        account,
+                        tx.public_key(),
+                        key,
+                        runtime_config,
+                    ) {
+                        Ok(account) => Some(account),
+                        Err(error) => {
+                            tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), ?error, "discarding transaction with invalid Bitcoin storage usage");
+                            rejected_invalid_tx += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let access_key = key_entry.access_key.as_ref().or(recovered.as_ref());
+                let account_for_charging = first_use_account.as_ref().unwrap_or(account);
+                let pq_account = match bitcoin_tx::verify_pq_authorization(
+                    account_for_charging,
+                    access_key,
+                    tx,
+                ) {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), ?error, "discarding transaction with invalid Bitcoin authorization");
+                        rejected_invalid_tx += 1;
+                        continue;
+                    }
+                };
+                let account_for_charging = pq_account.as_ref().unwrap_or(account_for_charging);
+
+                let verdict = match access_key {
+                    None => verify_and_charge_bootstrap_tx_ephemeral(
+                        runtime_config,
+                        account_for_charging,
+                        validated_tx.to_tx(),
+                        &cost,
+                        Some(next_block_height),
+                        &pending_constraints,
+                    ),
+                    Some(access_key) => {
+                        if let Some(nonce_index) = nonce_index {
+                            let current_nonce = *key_entry
+                                .gas_key_nonces
+                                .get(&nonce_index)
+                                .expect("loaded by get_or_load_entry_mut");
+                            verify_and_charge_gas_key_tx_ephemeral(
+                                runtime_config,
+                                account_for_charging,
+                                access_key,
+                                current_nonce,
+                                validated_tx.to_tx(),
+                                &cost,
+                                Some(next_block_height),
+                                &pending_constraints,
+                            )
+                        } else {
+                            verify_and_charge_tx_ephemeral(
+                                runtime_config,
+                                account_for_charging,
+                                access_key,
+                                validated_tx.to_tx(),
+                                &cost,
+                                Some(next_block_height),
+                                &pending_constraints,
+                            )
+                        }
+                    }
                 };
                 match verdict {
                     TxVerdict::Success(result) => {
-                        result.apply(&mut cache.account, &mut cache.access_key);
-                        if let Some(update) = result.gas_key_nonce_update() {
-                            cache.gas_key_nonce = Some(update);
+                        // Update account, access key, and gas key nonce only after charging succeeds.
+                        if let Some(updated) = pq_account.or(first_use_account) {
+                            *account = updated;
+                        }
+                        if let Some(key) = recovered {
+                            key_entry.access_key = Some(key);
+                        }
+                        result.apply(account, key_entry.access_key.as_mut())?;
+                        if let Some((idx, nonce)) = result.gas_key_nonce_update() {
+                            key_entry.gas_key_nonces.insert(idx, nonce);
                         }
                         tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), "including transaction that passed validation and verification");
                         total_gas_burnt = total_gas_burnt.checked_add(result.gas_burnt).unwrap();
-                        total_size += validated_tx.get_size();
+                        total_size += validated_tx.size_for_limits(protocol_version);
                         prepared_transactions.transactions.push(validated_tx);
                         // Take one transaction from this group, no more.
                         break;
@@ -1100,29 +1245,6 @@ impl RuntimeAdapter for NightshadeRuntime {
                         rejected_invalid_tx += 1;
                     }
                 }
-            }
-
-            if let Some(cache) = signer_cache {
-                set_account(
-                    &mut state_update.trie_update,
-                    cache.account_id.clone(),
-                    &cache.account,
-                );
-                if let Some((nonce_index, nonce)) = cache.gas_key_nonce {
-                    set_gas_key_nonce(
-                        &mut state_update.trie_update,
-                        cache.account_id.clone(),
-                        cache.public_key.clone(),
-                        nonce_index,
-                        nonce,
-                    )
-                };
-                set_access_key(
-                    &mut state_update.trie_update,
-                    cache.account_id,
-                    cache.public_key,
-                    &cache.access_key,
-                );
             }
         }
 
@@ -1140,26 +1262,25 @@ impl RuntimeAdapter for NightshadeRuntime {
             "recorded_storage_size",
             tracing::field::display(state_update.recorded_storage_size()),
         );
-
-        // NOTE: this state update must not be committed or finalized!
-        drop(state_update);
         tracing::debug!(target: "runtime", limited_by = ?prepared_transactions.limited_by, valid_count = %prepared_transactions.transactions.len(), %num_checked_transactions, "transaction filtering results");
         let shard_label = shard_id.to_string();
-        metrics::PREPARE_TX_SIZE.with_label_values(&[&shard_label]).observe(total_size as f64);
+        metrics::PREPARE_TX_SIZE
+            .with_label_values(&[shard_label.as_str()])
+            .observe(total_size as f64);
         metrics::PREPARE_TX_REJECTED
-            .with_label_values(&[&shard_label, "congestion"])
+            .with_label_values(&[shard_label.as_str(), "congestion"])
             .observe(rejected_due_to_congestion as f64);
         metrics::PREPARE_TX_REJECTED
-            .with_label_values(&[&shard_label, "invalid_tx"])
+            .with_label_values(&[shard_label.as_str(), "invalid_tx"])
             .observe(rejected_invalid_tx as f64);
         metrics::PREPARE_TX_REJECTED
-            .with_label_values(&[&shard_label, "invalid_block_hash"])
+            .with_label_values(&[shard_label.as_str(), "invalid_block_hash"])
             .observe(rejected_invalid_for_chain as f64);
         metrics::PREPARE_TX_GAS
-            .with_label_values(&[&shard_label])
+            .with_label_values(&[shard_label.as_str()])
             .observe(total_gas_burnt.as_gas() as f64);
         metrics::CONGESTION_PREPARE_TX_GAS_LIMIT
-            .with_label_values(&[&shard_label])
+            .with_label_values(&[shard_label.as_str()])
             .set(i64::try_from(transactions_gas_limit.as_gas()).unwrap_or(i64::MAX));
         Ok((prepared_transactions, SkippedTransactions(skipped_transactions)))
     }
@@ -1179,7 +1300,7 @@ impl RuntimeAdapter for NightshadeRuntime {
                 if now - last_log >= LOG_THROTTLE_INTERVAL {
                     LAST_LOG_TIME.store(now, Ordering::Relaxed);
 
-                    tracing::info!(target: "runtime", ?error, "error when getting the gc stop height, this error may naturally occur after the gc_num_epochs_to_keep config is increased, it should disappear as soon as the node builds up all epochs it wants");
+                    tracing::debug!(target: "runtime", ?error, "error when getting the gc stop height, this error may naturally occur after the gc_num_epochs_to_keep config is increased, it should disappear as soon as the node builds up all epochs it wants");
                 }
 
                 self.genesis_config.genesis_height
@@ -1187,7 +1308,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         }
     }
 
-    #[instrument(target = "runtime", level = "info", skip_all, fields(height = block.height, shard_id = %chunk.shard_id))]
+    #[instrument(target = "runtime", level = "info", skip_all, fields(height = block.height, shard_id = %chunk.shard_uid.shard_id()))]
     fn apply_chunk(
         &self,
         storage_config: RuntimeStorageConfig,
@@ -1197,10 +1318,18 @@ impl RuntimeAdapter for NightshadeRuntime {
         receipts: &[Receipt],
         transactions: SignedValidPeriodTransactions,
     ) -> Result<ApplyChunkResult, Error> {
-        let shard_id = chunk.shard_id;
+        let shard_id = chunk.shard_uid.shard_id();
         let _timer = metrics::APPLYING_CHUNKS_TIME
             .with_label_values(&[&apply_reason.to_string(), &shard_id.to_string()])
             .start_timer();
+
+        if storage_config.source.requires_memtrie_pin() {
+            chunk.memtrie_pin.assert_pinned(
+                &self.tries,
+                chunk.shard_uid,
+                &storage_config.state_root,
+            );
+        }
 
         let mut trie = match storage_config.source {
             StorageDataSource::Db => self.get_trie_for_shard(
@@ -1288,8 +1417,10 @@ impl RuntimeAdapter for NightshadeRuntime {
                 })
             }
             QueryRequest::ViewCode { account_id } => {
+                let (_, current_protocol_version) =
+                    self.query_epoch_info(epoch_id, block_height, *block_hash)?;
                 let contract_code = self
-                    .view_contract_code(&shard_uid,  *state_root, account_id)
+                    .view_contract_code(&shard_uid, *state_root, account_id, current_protocol_version)
                     .map_err(|err| crate::near_chain_primitives::error::QueryError::from_view_contract_code_error(err, block_height, *block_hash))?;
                 let hash = *contract_code.hash();
                 let contract_code_view = ContractCodeView { hash, code: contract_code.into_code() };
@@ -1301,17 +1432,8 @@ impl RuntimeAdapter for NightshadeRuntime {
             }
             QueryRequest::CallFunction { account_id, method_name, args } => {
                 let mut logs = vec![];
-                let (epoch_height, current_protocol_version) = {
-                    let epoch_manager = self.epoch_manager.read();
-                    let epoch_info = epoch_manager.get_epoch_info(epoch_id).map_err(|err| {
-                        crate::near_chain_primitives::error::QueryError::from_epoch_error(
-                            err,
-                            block_height,
-                            *block_hash,
-                        )
-                    })?;
-                    (epoch_info.epoch_height(), epoch_info.protocol_version())
-                };
+                let (epoch_height, current_protocol_version) =
+                    self.query_epoch_info(epoch_id, block_height, *block_hash)?;
 
                 let call_function_result = self
                     .call_function(
@@ -1345,13 +1467,15 @@ impl RuntimeAdapter for NightshadeRuntime {
                     block_hash: *block_hash,
                 })
             }
-            QueryRequest::ViewState { account_id, prefix, include_proof } => {
+            QueryRequest::ViewState { account_id, prefix, after_key, limit, include_proof } => {
                 let view_state_result = self
                     .view_state(
                         &shard_uid,
                         *state_root,
                         account_id,
                         prefix.as_ref(),
+                        after_key.as_ref().map(|k| k.as_ref()),
+                        *limit,
                         *include_proof,
                     )
                     .map_err(|err| {
@@ -1367,25 +1491,30 @@ impl RuntimeAdapter for NightshadeRuntime {
                     block_hash: *block_hash,
                 })
             }
-            QueryRequest::ViewAccessKeyList { account_id } => {
-                let access_key_list =
-                    self.view_access_keys(&shard_uid, *state_root, account_id).map_err(|err| {
+            QueryRequest::ViewAccessKeyList { account_id, after_key, limit } => {
+                let (access_key_list, last_key) = self
+                    .view_access_keys(
+                        &shard_uid,
+                        *state_root,
+                        account_id,
+                        after_key.as_ref(),
+                        *limit,
+                    )
+                    .map_err(|err| {
                         crate::near_chain_primitives::error::QueryError::from_view_access_key_error(
                             err,
                             block_height,
                             *block_hash,
                         )
                     })?;
+                let keys = access_key_list
+                    .into_iter()
+                    .map(|(public_key, access_key)| {
+                        AccessKeyInfoView::new(public_key, access_key.into())
+                    })
+                    .collect();
                 Ok(QueryResponse {
-                    kind: QueryResponseKind::AccessKeyList(
-                        access_key_list
-                            .into_iter()
-                            .map(|(public_key, access_key)| AccessKeyInfoView {
-                                public_key,
-                                access_key: access_key.into(),
-                            })
-                            .collect(),
-                    ),
+                    kind: QueryResponseKind::AccessKeyList(AccessKeyList { keys, last_key }),
                     block_height,
                     block_hash: *block_hash,
                 })
@@ -1410,14 +1539,16 @@ impl RuntimeAdapter for NightshadeRuntime {
                 let gas_key_nonces = self
                     .view_gas_key_nonces(&shard_uid, *state_root, account_id, public_key)
                     .map_err(|err| {
-                        crate::near_chain_primitives::error::QueryError::from_view_access_key_error(
+                        crate::near_chain_primitives::error::QueryError::from_view_gas_key_nonces_error(
                             err,
                             block_height,
                             *block_hash,
                         )
                     })?;
                 Ok(QueryResponse {
-                    kind: QueryResponseKind::GasKeyNonces(gas_key_nonces),
+                    kind: QueryResponseKind::GasKeyNonces(GasKeyNoncesView {
+                        nonces: gas_key_nonces,
+                    }),
                     block_height,
                     block_hash: *block_hash,
                 })
@@ -1447,12 +1578,12 @@ impl RuntimeAdapter for NightshadeRuntime {
         shard_id: ShardId,
         prev_hash: &CryptoHash,
         state_root: &StateRoot,
-        part_id: PartId,
+        part_id: StatePartId,
     ) -> Result<StatePart, Error> {
         let _span = tracing::debug_span!(
             target: "runtime",
             "obtain_state_part",
-            part_id = part_id.idx,
+            part_idx = part_id.index,
             %shard_id,
             %prev_hash,
             ?state_root,
@@ -1463,7 +1594,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         let elapsed = instant.elapsed();
         let is_ok = if res.is_ok() { "ok" } else { "error" };
         metrics::STATE_SYNC_OBTAIN_PART_DELAY
-            .with_label_values(&[&shard_id.to_string(), is_ok])
+            .with_label_values(&[shard_id.to_string().as_str(), is_ok])
             .observe(elapsed.as_secs_f64());
         res
     }
@@ -1472,7 +1603,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         &self,
         shard_id: ShardId,
         state_root: &StateRoot,
-        part_id: PartId,
+        part_id: StatePartId,
         part: &StatePart,
     ) -> StatePartValidationResult {
         let instant = Instant::now();
@@ -1483,7 +1614,7 @@ impl RuntimeAdapter for NightshadeRuntime {
             StatePartValidationResult::Invalid => "error",
         };
         metrics::STATE_SYNC_VALIDATE_PART_DELAY
-            .with_label_values(&[&shard_id.to_string(), is_ok])
+            .with_label_values(&[shard_id.to_string().as_str(), is_ok])
             .observe(elapsed.as_secs_f64());
         res
     }
@@ -1492,7 +1623,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         &self,
         shard_id: ShardId,
         state_root: &StateRoot,
-        part_id: PartId,
+        part_id: StatePartId,
         part: &StatePart,
         epoch_id: &EpochId,
     ) -> Result<(), Error> {
@@ -1573,10 +1704,6 @@ impl RuntimeAdapter for NightshadeRuntime {
         let epoch_config = self.epoch_manager.get_epoch_config(epoch_id)?;
         genesis_config.epoch_length = epoch_config.epoch_length;
         genesis_config.num_block_producer_seats = epoch_config.num_block_producer_seats;
-        genesis_config.num_block_producer_seats_per_shard =
-            epoch_config.num_block_producer_seats_per_shard;
-        genesis_config.avg_hidden_validator_seats_per_shard =
-            epoch_config.avg_hidden_validator_seats_per_shard;
         genesis_config.block_producer_kickout_threshold =
             epoch_config.block_producer_kickout_threshold;
         genesis_config.chunk_producer_kickout_threshold =
@@ -1593,7 +1720,6 @@ impl RuntimeAdapter for NightshadeRuntime {
         genesis_config.protocol_upgrade_stake_threshold =
             epoch_config.protocol_upgrade_stake_threshold;
         genesis_config.shard_layout = shard_layout;
-        genesis_config.num_chunk_only_producer_seats = epoch_config.num_chunk_only_producer_seats;
         genesis_config.minimum_validators_per_shard = epoch_config.minimum_validators_per_shard;
         genesis_config.minimum_stake_ratio = epoch_config.minimum_stake_ratio;
         genesis_config.shuffle_shard_assignment_for_chunk_producers =
@@ -1613,6 +1739,12 @@ impl RuntimeAdapter for NightshadeRuntime {
         self.compiled_contract_cache.as_ref()
     }
 
+    fn on_protocol_version_update(&self, new_protocol_version: ProtocolVersion) {
+        let cache = self.compiled_contract_cache.handle();
+        let job = move || cache.on_protocol_version_update(new_protocol_version);
+        background_runtime_tasks().spawn_boxed(Box::new(job));
+    }
+
     fn precompile_contracts(
         &self,
         epoch_id: &EpochId,
@@ -1623,38 +1755,83 @@ impl RuntimeAdapter for NightshadeRuntime {
             "precompile_contracts",
             num_contracts = contract_codes.len())
         .entered();
+        if contract_codes.is_empty() {
+            return Ok(());
+        }
         let protocol_version = self.epoch_manager.get_epoch_protocol_version(epoch_id)?;
         let runtime_config = self.runtime_config_store.get_config(protocol_version);
-        let compiled_contract_cache: Option<Box<dyn ContractRuntimeCache>> =
-            Some(Box::new(self.compiled_contract_cache.handle()));
-        // Execute precompile_contract in parallel but prevent it from using more than half of all
-        // threads so that node will still function normally.
-        rayon::scope(|scope| {
-            let (slot_sender, slot_receiver) = std::sync::mpsc::channel();
-            // Use up-to half of the threads for the compilation.
-            let max_threads = std::cmp::max(rayon::current_num_threads() / 2, 1);
-            for _ in 0..max_threads {
-                slot_sender.send(()).expect("both sender and receiver are owned here");
-            }
-            for code in contract_codes {
-                slot_receiver.recv().expect("could not receive a slot to compile contract");
-                let contract_cache = compiled_contract_cache.as_deref();
-                let slot_sender = slot_sender.clone();
-                scope.spawn(move |_| {
-                    precompile_contract(
-                        &code,
-                        Arc::clone(&runtime_config.wasm_config),
-                        contract_cache,
-                    )
-                    .ok();
-                    // If this fails, it just means there won't be any more attempts to recv the
-                    // slots
-                    let _ = slot_sender.send(());
-                });
-            }
-        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        for code in contract_codes {
+            let tx = tx.clone();
+            let config = Arc::clone(&runtime_config.wasm_config);
+            let cache = self.compiled_contract_cache.handle();
+            contract_compilation_pool().spawn_boxed(Box::new(move || {
+                precompile_contract(&code, config, Some(&*cache)).ok();
+                let _ = tx.send(());
+            }));
+        }
+        drop(tx);
+        while rx.recv().is_ok() {}
         Ok(())
     }
+}
+
+/// The current nonce for a transaction that requires strict nonce ordering, or
+/// `Ok(None)` when no such check applies to it.
+///
+/// Against that nonce the caller sorts the transaction into one of three
+/// outcomes: `tx_nonce <= current` is left to full validation to reject,
+/// `tx_nonce == current + 1` is accepted, and `tx_nonce > current + 1` is kept
+/// in the pool for a later chunk rather than popped and discarded, so that a
+/// sequential sender does not lose the rest of its queue.
+///
+/// Strict ordering is required by a transaction declaring `NonceMode::Strict`,
+/// and by a self-signed state init, which is charged with strict semantics
+/// whatever it declared (see `verify_and_charge_bootstrap_tx_ephemeral`) and so
+/// takes part even as a V0 transaction, which cannot declare a mode at all.
+///
+/// Prefers the overlay, which already carries this chunk's updates; otherwise
+/// reads through a throwaway trie recorder, so a transaction that will not be
+/// included does not inflate the recorded witness size. Caches nothing.
+/// `Ok(None)` for a nonce that is not in state, leaving that rejection to full
+/// validation.
+fn gap_check_nonce(
+    trie: &Trie,
+    signer_overlay: &SignerOverlay,
+    tx: &ValidatedTransaction,
+) -> Result<Option<Nonce>, StorageError> {
+    let account_id = tx.signer_id();
+    // A bootstrap's nonce sits on the account rather than on a key, and only
+    // while the account is uninitialized. Reading it for anything else would
+    // hold a junk transaction until its TTL expires, since that nonce can
+    // authorize nothing but the bootstrap itself.
+    if tx.to_tx().is_state_init_bootstrap() {
+        if let Some(nonce) = signer_overlay.cached_bootstrap_nonce(account_id) {
+            return Ok(Some(nonce));
+        }
+        let throwaway_trie = trie.recording_reads_new_recorder();
+        if let Some(account) = get_account(&throwaway_trie, account_id)?
+            && let Some(nonce) = account.bootstrap_nonce()
+        {
+            return Ok(Some(nonce));
+        }
+        // The account is already initialized, so this is an ordinary
+        // transaction against its keys, under the mode it declared itself.
+    }
+
+    if tx.nonce_mode() != NonceMode::Strict {
+        return Ok(None);
+    }
+    let public_key = tx.public_key();
+    let nonce_index = tx.nonce().nonce_index();
+    if let Some(nonce) = signer_overlay.cached_nonce(account_id, public_key, nonce_index) {
+        return Ok(Some(nonce));
+    }
+    let throwaway_trie = trie.recording_reads_new_recorder();
+    if let Some(idx) = nonce_index {
+        return get_gas_key_nonce(&throwaway_trie, account_id, public_key, idx);
+    }
+    Ok(get_access_key(&throwaway_trie, account_id, public_key)?.map(|access_key| access_key.nonce))
 }
 
 /// How much gas of the next chunk we want to spend on converting new
@@ -1704,13 +1881,25 @@ fn congestion_control_accepts_transaction(
     Ok(shard_accepts_transactions.is_yes())
 }
 
-/// Check if dynamic resharding should be scheduled for the given shard.
+/// Check if the given shard should be split based on `DynamicReshardingConfig` thresholds.
+/// Checks (in priority order): max shard count, force-split list, block-split list,
+/// memory threshold, and minimum child size. Returns `Some(TrieSplit)` on approval.
 fn check_dynamic_resharding(
     shard_trie: &Trie,
     shard_id: ShardId,
     shard_layout: ShardLayout,
     config: &DynamicReshardingConfig,
 ) -> Result<Option<TrieSplit>, FindSplitError> {
+    let shard_uid = ShardUId::from_shard_id_and_layout(shard_id, &shard_layout);
+    let mem_usage = total_mem_usage(shard_trie)?;
+
+    DYNAMIC_RESHARDING_SHARD_MEMORY_USAGE
+        .with_label_values(&[&shard_uid.to_string()])
+        .set(mem_usage as i64);
+    DYNAMIC_RESHARDING_MEMORY_USAGE_THRESHOLD.set(config.memory_usage_threshold as i64);
+    DYNAMIC_RESHARDING_MIN_CHILD_MEMORY_USAGE.set(config.min_child_memory_usage as i64);
+    DYNAMIC_RESHARDING_MAX_NUMBER_OF_SHARDS.set(config.max_number_of_shards as i64);
+
     if shard_layout.num_shards() >= config.max_number_of_shards {
         return Ok(None);
     }
@@ -1722,7 +1911,7 @@ fn check_dynamic_resharding(
         return Ok(None);
     }
 
-    if total_mem_usage(shard_trie)? < config.memory_usage_threshold {
+    if mem_usage < config.memory_usage_threshold {
         return Ok(None);
     }
     let trie_split = find_trie_split(shard_trie)?;
@@ -1751,9 +1940,15 @@ impl node_runtime::adapter::ViewRuntimeAdapter for NightshadeRuntime {
         shard_uid: &ShardUId,
         state_root: MerkleHash,
         account_id: &AccountId,
+        current_protocol_version: ProtocolVersion,
     ) -> Result<ContractCode, node_runtime::state_viewer::errors::ViewContractCodeError> {
         let state_update = self.tries.new_trie_update_view(*shard_uid, state_root);
-        self.trie_viewer.view_account_contract_code(&state_update, account_id)
+        self.trie_viewer.view_account_contract_code(
+            &state_update,
+            account_id,
+            clamp_to_supported_protocol_version(current_protocol_version),
+            &self.genesis_config.chain_id,
+        )
     }
 
     fn call_function(
@@ -1780,7 +1975,7 @@ impl node_runtime::adapter::ViewRuntimeAdapter for NightshadeRuntime {
             epoch_id: *epoch_id,
             epoch_height,
             block_timestamp,
-            current_protocol_version,
+            current_protocol_version: clamp_to_supported_protocol_version(current_protocol_version),
             cache: Some(self.compiled_contract_cache.handle()),
         };
         self.trie_viewer.call_function(
@@ -1810,10 +2005,14 @@ impl node_runtime::adapter::ViewRuntimeAdapter for NightshadeRuntime {
         shard_uid: &ShardUId,
         state_root: MerkleHash,
         account_id: &AccountId,
-    ) -> Result<Vec<(PublicKey, AccessKey)>, node_runtime::state_viewer::errors::ViewAccessKeyError>
-    {
-        let state_update = self.tries.new_trie_update_view(*shard_uid, state_root);
-        self.trie_viewer.view_access_keys(&state_update, account_id)
+        after: Option<&PublicKeyHandle>,
+        limit: Option<NonZeroU32>,
+    ) -> Result<
+        (Vec<(PublicKeyHandle, AccessKey)>, Option<PublicKeyHandle>),
+        node_runtime::state_viewer::errors::ViewAccessKeyError,
+    > {
+        let trie = self.tries.get_view_trie_for_shard(*shard_uid, state_root);
+        self.trie_viewer.view_access_keys(&trie, account_id, after, limit)
     }
 
     fn view_gas_key_nonces(
@@ -1822,7 +2021,7 @@ impl node_runtime::adapter::ViewRuntimeAdapter for NightshadeRuntime {
         state_root: MerkleHash,
         account_id: &AccountId,
         public_key: &PublicKey,
-    ) -> Result<Vec<Nonce>, node_runtime::state_viewer::errors::ViewAccessKeyError> {
+    ) -> Result<Vec<Nonce>, node_runtime::state_viewer::errors::ViewGasKeyNoncesError> {
         let state_update = self.tries.new_trie_update_view(*shard_uid, state_root);
         self.trie_viewer.view_gas_key_nonces(&state_update, account_id, public_key)
     }
@@ -1833,10 +2032,19 @@ impl node_runtime::adapter::ViewRuntimeAdapter for NightshadeRuntime {
         state_root: MerkleHash,
         account_id: &AccountId,
         prefix: &[u8],
+        after_key: Option<&[u8]>,
+        limit: Option<NonZeroU32>,
         include_proof: bool,
     ) -> Result<ViewStateResult, node_runtime::state_viewer::errors::ViewStateError> {
         let state_update = self.tries.new_trie_update_view(*shard_uid, state_root);
-        self.trie_viewer.view_state(&state_update, account_id, prefix, include_proof)
+        self.trie_viewer.view_state(
+            &state_update,
+            account_id,
+            prefix,
+            after_key,
+            limit,
+            include_proof,
+        )
     }
 
     fn view_global_contract_code(

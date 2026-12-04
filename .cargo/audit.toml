@@ -1,8 +1,0 @@
-[advisories]
-# Ignore advisories inherited from nearcore subtree.
-# These are tracked in nearcore/.cargo/audit.toml and are upstream decisions.
-ignore = [
-    "RUSTSEC-2021-0141", # net2 - unmaintained (nearcore dep)
-    "RUSTSEC-2020-0168", # mach - unmaintained (nearcore dep)
-    "RUSTSEC-2023-0071", # rsa - marvin attack (nearcore dep, not used for signing)
-]

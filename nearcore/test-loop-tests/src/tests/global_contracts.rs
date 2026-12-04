@@ -1,3 +1,7 @@
+use crate::setup::builder::TestLoopBuilder;
+use crate::setup::env::TestLoopEnv;
+use crate::utils::account::create_account_ids;
+use crate::utils::transactions;
 use assert_matches::assert_matches;
 use near_async::time::Duration;
 use near_o11y::testonly::init_test_logger;
@@ -20,14 +24,6 @@ use near_primitives::views::{
     QueryRequest, QueryResponse, QueryResponseKind,
 };
 use near_vm_runner::ContractCode;
-
-use crate::setup::builder::TestLoopBuilder;
-use crate::setup::env::TestLoopEnv;
-use crate::utils::account::{
-    create_account_ids, create_validators_spec, validators_spec_clients_with_rpc,
-};
-use crate::utils::node::TestLoopNode;
-use crate::utils::transactions;
 
 const GAS_PRICE: Balance = Balance::from_yoctonear(1);
 
@@ -54,8 +50,6 @@ fn test_global_contract_deploy_insufficient_balance_for_storage() {
             index: _
         }))
     );
-
-    env.shutdown();
 }
 
 #[test]
@@ -72,8 +66,6 @@ fn test_use_non_existent_global_contract() {
             index: _
         }))
     );
-
-    env.shutdown();
 }
 
 #[test]
@@ -111,8 +103,6 @@ fn test_global_contract_update() {
         // containing the function we call here
         env.assert_call_global_contract_success(account.clone(), account.clone());
     }
-
-    env.shutdown();
 }
 
 #[test]
@@ -135,11 +125,8 @@ fn test_deploy_and_call_global_contract(deploy_mode: GlobalContractDeployMode) {
         .unwrap();
     assert_eq!(deploy_cost, env.deploy_global_contract_total_cost());
 
-    let rpc = TestLoopNode::rpc(&env.env.node_datas);
-    let receipt_execution_outcome = rpc.execution_outcome(
-        env.env.test_loop_data(),
-        rpc.tx_receipt_id(env.env.test_loop_data(), deploy_tx_hash),
-    );
+    let receipt_id = env.env.rpc_node().tx_receipt_id(deploy_tx_hash);
+    let receipt_execution_outcome = env.env.rpc_node().execution_outcome(receipt_id);
     let expected_tokens_burnt = env
         .deploy_global_exec_cost()
         .checked_add(env.deploy_global_contract_storage_cost())
@@ -169,8 +156,6 @@ fn test_deploy_and_call_global_contract(deploy_mode: GlobalContractDeployMode) {
             baseline_storage_usage + env.contract.code().len() as StorageUsage
         );
     }
-
-    env.shutdown();
 }
 
 fn test_global_contract_rpc_calls(deploy_mode: GlobalContractDeployMode) {
@@ -189,8 +174,6 @@ fn test_global_contract_rpc_calls(deploy_mode: GlobalContractDeployMode) {
 
     let view_global_code_result = env.view_global_contract_code(identifier);
     assert_eq!(view_global_code_result.hash, *env.contract.hash());
-
-    env.shutdown();
 }
 
 #[test]
@@ -219,8 +202,6 @@ fn test_use_global_contract_delegate(deploy_mode: GlobalContractDeployMode) {
     // Using relayer's account to trigger function call since user account has
     // zero balance and cannot pay for the transaction.
     env.assert_call_global_contract_success(relayer_account, user_account);
-
-    env.shutdown();
 }
 
 struct GlobalContractsTestEnv {
@@ -243,28 +224,20 @@ impl GlobalContractsTestEnv {
 
         let boundary_accounts = create_account_ids(["account1"]).to_vec();
         let shard_layout = ShardLayout::multi_shard_custom(boundary_accounts, 1);
-        let validators_spec = create_validators_spec(2, 2);
-        let clients = validators_spec_clients_with_rpc(&validators_spec);
-
-        let genesis = TestLoopBuilder::new_genesis_builder()
-            .validators_spec(validators_spec)
-            .shard_layout(shard_layout)
-            .add_user_accounts_simple(
-                &[account_shard_0.clone(), account_shard_1.clone(), deploy_account.clone()],
-                initial_balance,
-            )
-            .add_user_account_simple(zero_balance_account.clone(), Balance::ZERO)
-            .gas_prices(GAS_PRICE, GAS_PRICE)
-            .build();
 
         let runtime_config_store = RuntimeConfigStore::new(None);
         let env = TestLoopBuilder::new()
-            .genesis(genesis)
-            .epoch_config_store_from_genesis()
-            .clients(clients)
+            .validators(2, 2)
+            .enable_rpc()
+            .shard_layout(shard_layout)
+            .add_user_accounts(
+                &[account_shard_0.clone(), account_shard_1.clone(), deploy_account.clone()],
+                initial_balance,
+            )
+            .add_user_account(&zero_balance_account, Balance::ZERO)
+            .gas_prices(GAS_PRICE, GAS_PRICE)
             .runtime_config_store(runtime_config_store.clone())
-            .build()
-            .warmup();
+            .build();
 
         Self {
             env,
@@ -429,8 +402,9 @@ impl GlobalContractsTestEnv {
             .exec_fee()
             .checked_add(action_fees[ActionCosts::deploy_global_contract_base].exec_fee())
             .unwrap()
+            .gas
             .checked_add(Gas::from_gas(
-                action_fees[ActionCosts::deploy_global_contract_byte].exec_fee().as_gas()
+                action_fees[ActionCosts::deploy_global_contract_byte].exec_fee().gas.as_gas()
                     * self.contract.code().len() as u64,
             ))
             .unwrap();
@@ -471,7 +445,7 @@ impl GlobalContractsTestEnv {
 
     fn total_action_cost(fees: &RuntimeFeesConfig, cost: ActionCosts) -> Gas {
         let fee = &fees.action_fees[cost];
-        fee.send_fee(true).checked_add(fee.exec_fee()).unwrap()
+        fee.send_fee(true).checked_add(fee.exec_fee()).unwrap().gas
     }
 
     fn get_account_state(&mut self, account: AccountId) -> AccountView {
@@ -482,10 +456,7 @@ impl GlobalContractsTestEnv {
     }
 
     fn view_account(&self, account: &AccountId) -> AccountView {
-        let response =
-            self.runtime_query(QueryRequest::ViewAccount { account_id: account.clone() });
-        let QueryResponseKind::ViewAccount(account_view) = response.kind else { unreachable!() };
-        account_view
+        self.env.rpc_node().view_account_query(account).unwrap()
     }
 
     fn view_code(&self, account: &AccountId) -> ContractCodeView {
@@ -519,17 +490,11 @@ impl GlobalContractsTestEnv {
     }
 
     fn execute_tx(&mut self, tx: SignedTransaction) -> FinalExecutionOutcomeView {
-        TestLoopNode::rpc(&self.env.node_datas)
-            .execute_tx(&mut self.env.test_loop, tx, Duration::seconds(5))
-            .unwrap()
+        self.env.rpc_runner().execute_tx(tx, Duration::seconds(5)).unwrap()
     }
 
     fn run_tx(&mut self, tx: SignedTransaction) {
-        TestLoopNode::rpc(&self.env.node_datas).run_tx(
-            &mut self.env.test_loop,
-            tx,
-            Duration::seconds(5),
-        );
+        self.env.rpc_runner().run_tx(tx, Duration::seconds(5));
     }
 
     fn global_contract_identifier(
@@ -547,12 +512,6 @@ impl GlobalContractsTestEnv {
     }
 
     fn runtime_query(&self, query: QueryRequest) -> QueryResponse {
-        TestLoopNode::rpc(&self.env.node_datas)
-            .runtime_query(self.env.test_loop_data(), query)
-            .unwrap()
-    }
-
-    fn shutdown(self) {
-        self.env.shutdown_and_drain_remaining_events(Duration::seconds(10));
+        self.env.rpc_node().runtime_query(query).unwrap()
     }
 }

@@ -1,11 +1,11 @@
 # Bitcoin Infinity Technical Whitepaper
 
 Version: 0.1  
-Date: March 4, 2026
+Originally published March 4, 2026. Updated for the proposed v89 and v90 protocol changes.
 
 ## Abstract
 
-Bitcoin Infinity is a Layer 1 protocol that maps Bitcoin address ownership into a smart-contract-capable execution environment built on a high-performance PoS runtime. The core objective is operational continuity for Bitcoin holders: the same Bitcoin private keys can authorize transactions on Bitcoin Infinity, while the chain offers fast finality, account-based state, and programmable execution.
+Bitcoin Infinity is a Layer 1 protocol that maps Bitcoin address ownership into a smart-contract-capable execution environment built on a high-performance PoS runtime. The core objective is operational continuity for Bitcoin holders: the same Bitcoin private keys can authorize transactions on Bitcoin Infinity, with account-based state and WebAssembly contract execution.
 
 This whitepaper documents the implemented architecture, launch constraints, and current security/economic controls as represented in the repository.
 
@@ -16,7 +16,7 @@ This whitepaper documents the implemented architecture, launch constraints, and 
    - No bridging prerequisite.
    - Account IDs are Bitcoin addresses.
 2. Preserve hard-supply invariants.
-   - 21M cap model retained in protocol economics.
+   - A lifetime cap of 21 million BIT is a design goal.
 3. Add smart contract execution and validator economics.
    - Account-based state and contract calls via the execution runtime.
 4. Keep launch process auditable and reproducible.
@@ -38,7 +38,7 @@ Bitcoin Infinity consists of three principal layers:
    - Bitcoin-like JSON-RPC compatibility surface.
 3. Genesis and launch tooling layer
    - UTXO-derived genesis generation.
-   - Patoshi-aware account tagging and controls.
+   - Optional CSV import of heuristically attributed Patoshi addresses for genesis account tagging.
    - Readiness, checklist, evidence, and rehearsal orchestration.
 
 For component map details, see `architecture-overview.md`.
@@ -51,7 +51,7 @@ Bitcoin Infinity accounts use Bitcoin address strings directly as account IDs. S
 
 ### 3.2 Authorization
 
-Authorization uses secp256k1 signatures for user-originated transactions. Signature verification and recovery logic are integrated so transaction origin can be linked back to Bitcoin-address identity.
+Classical Bitcoin-address authorization uses recoverable secp256k1 signatures. Protocol v90 adds opt-in hybrid transaction signatures for eligible accounts. [Enrollment and signing](wallet-operations-guide.md#post-quantum-bitcoin-address-accounts)
 
 ### 3.3 Validator keys
 
@@ -78,21 +78,17 @@ Launch scripts expose these checks in reproducible form:
 
 ## 5. Patoshi and Foundation Controls
 
-Bitcoin Infinity includes tooling and runtime pathways intended to support Patoshi-related policy controls and accountability. Current launch readiness includes:
+The Patoshi genesis fix uses the supplied CSV as a set of heuristic labels. Each matching snapshot address keeps its own BIT allocation and authorization identity in newly generated genesis state. Existing-network allocations are outside the scope of genesis generation.
 
-- Patoshi-aware data handling in genesis tooling.
-- Dedicated verification suites in `bitinfinity-tools`.
-- Launch-check integrations that ensure related code paths remain testable and observable.
+The v89 runtime design uses v2 locks from new genesis. It protects each tagged account's genesis floor while locked. The owner signs stake and unlock authorizations, and a separate funded wallet submits them and pays the fees. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. At epoch transitions, the sweep credits the foundation account's liquid balance from liquid funds above the floor, subject to the account's available liquid balance. Validator rewards follow the runtime's ordinary validator reward rules. See [Patoshi floor policy](tokenomics-and-governance.md#patoshi-floor-policy).
 
-Full policy/legal signoff for Patoshi governance remains an external launch dependency and is tracked in `launch-readiness-gates.md`.
+Launch readiness and external approvals are tracked in [launch readiness gates](launch-readiness-gates.md).
 
 ## 6. Economics and Units
 
 ### 6.1 Supply
 
-- Hard cap model: 21,000,000 coin equivalent.
-- Genesis allocation derived from Bitcoin UTXO snapshot state.
-- Remaining emission distributed through staking schedule controls.
+Genesis totals snapshot allocations, configured validator funding, and treasury funding. The epoch reward calculation uses supply, epoch duration, and the configured inflation rate.
 
 ### 6.2 Denomination model
 
@@ -103,7 +99,7 @@ Detailed economics and governance references are maintained in `tokenomics-and-g
 
 ## 7. Protocol Limits
 
-Bitcoin Infinity inherits execution limits at protocol version 84. All execution limits — gas, contract size, transaction size, storage costs, and VM constraints — are documented in the protocol limits reference.
+The protocol limits reference lists parameters for the checked-in v88 testnet configuration.
 
 Key limits:
 
@@ -119,16 +115,7 @@ Full parameter tables with source references are maintained in [`protocol-limits
 
 ## 8. Performance and Throughput Positioning
 
-The execution runtime has been independently benchmarked at over 1,000,000 TPS using 70 shards with stateless validation (native token transfers, sustained for ~1 hour per run, Google Cloud C4D hardware). Per-shard throughput in that benchmark was ~14,800 TPS.
-
-Bitcoin Infinity testnet currently runs a single shard. Measured single-shard throughput values are published in `benchmark-methodology.md`. Multi-shard scaling is architectural — throughput scales approximately linearly with shard count, and the protocol supports dynamic resharding.
-
-Throughput claims in this project follow these rules:
-
-- Single-shard measured results are always reported separately from multi-shard projections.
-- The 1M TPS figure is attributed to an upstream runtime benchmark, not claimed as a Bitcoin Infinity production metric.
-- Methodology, command lines, and artifacts are documented in `benchmark-methodology.md`.
-- Full protocol parameters are documented in [`protocol-limits.md`](protocol-limits.md).
+The March 5, 2026 local single-shard baseline targeted 1,000 TPS for 20 seconds. It recorded a mean chunk-inclusion rate of 621.389 TPS and a peak of 889.315 TPS. Results for other workloads, public-network finality, and multi-shard performance require measurements in their respective configurations. [Benchmark methodology](benchmark-methodology.md) · [Raw summary](benchmark-artifacts/release-candidate-20260305T170837Z/summary.json)
 
 ## 9. Security Model and Assurance
 
@@ -194,7 +181,7 @@ The following are explicitly out of current repository launch scope:
 ### 13.2 Deterministic genesis check
 
 ```bash
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 ```
 
 ### 13.3 Snapshot supply reconciliation

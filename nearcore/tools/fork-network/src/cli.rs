@@ -1,4 +1,5 @@
 use crate::delayed_receipts::DelayedReceiptTracker;
+use crate::metrics::{self, Phase, SCAN_PROGRESS_INTERVAL, ShardMetrics, ShardPhase};
 use crate::storage_mutator::{ShardUpdateState, StorageMutator};
 use anyhow::Context;
 use chrono::{DateTime, Utc};
@@ -7,13 +8,13 @@ use near_chain::{Chain, ChainGenesis, ChainStore, ChainStoreAccess};
 use near_chain_configs::{Genesis, GenesisConfig, GenesisValidationMode};
 use near_crypto::{PublicKey, SecretKey};
 use near_epoch_manager::{EpochManager, EpochManagerAdapter};
-use near_mirror::key_mapping::{map_account, map_key};
+use near_mirror::key_mapping::{map_account, map_key_handle};
 use near_o11y::default_subscriber_with_opentelemetry;
 use near_o11y::env_filter::make_env_filter;
 use near_parameters::RuntimeConfig;
 use near_primitives::account::{AccessKey, AccessKeyPermission, Account, AccountContract};
 use near_primitives::borsh;
-use near_primitives::epoch_manager::{EpochConfig, EpochConfigStore};
+use near_primitives::epoch_manager::{EpochConfig, EpochConfigStore, ShardLayoutConfig};
 use near_primitives::hash::CryptoHash;
 use near_primitives::shard_layout::{ShardLayout, ShardUId};
 use near_primitives::state::FlatStateValue;
@@ -29,7 +30,7 @@ use near_store::db::RocksDB;
 use near_store::flat::{BlockInfo, FlatStorageManager, FlatStorageStatus};
 use near_store::genesis::initialize_sharded_genesis_state;
 use near_store::{
-    DBCol, FINAL_HEAD_KEY, Store, TrieDBStorage, TrieStorage,
+    DBCol, FINAL_HEAD_KEY, StateSnapshotConfig, Store, TrieDBStorage, TrieStorage,
     checkpoint_hot_storage_and_cleanup_columns, get_genesis_state_roots,
 };
 use nearcore::{NearConfig, NightshadeRuntime, NightshadeRuntimeExt, load_config, open_storage};
@@ -52,6 +53,13 @@ use strum::IntoEnumIterator;
 ///
 /// If something goes wrong, use the sub-command reset and start over.
 pub struct ForkNetworkCommand {
+    /// `host:port` to serve fork-network Prometheus metrics on. `/metrics` is the only route.
+    /// Defaults to the port `neard run` serves metrics on, which existing scrapers already
+    /// target, so a forked-state build needs no scraper change. Pass an empty string to
+    /// disable. Failing to bind is logged and does not fail the command.
+    #[arg(long, global = true, default_value = "0.0.0.0:3030")]
+    prometheus_addr: String,
+
     #[clap(subcommand)]
     command: SubCommand,
 }
@@ -59,11 +67,10 @@ pub struct ForkNetworkCommand {
 #[derive(clap::Subcommand)]
 enum SubCommand {
     /// Prepares the DB for doing the modifications:
-    /// * Makes a snapshot.
+    /// * Makes a snapshot, unless `--no-snapshot` is given.
     /// * Finds and persists state roots.
     Init(InitCmd),
 
-    /// Creates a DB snapshot, then
     /// Updates the state to ensure every account has a full access key that is known to us.
     AmendAccessKeys(AmendAccessKeysCmd),
 
@@ -89,6 +96,17 @@ struct InitCmd {
     /// Shard layout protocol version. If given, the shard layout from the given protocol version will be used to generate the forked genesis state
     #[arg(short = 'p', long)]
     pub shard_layout_protocol_version: Option<ProtocolVersion>,
+    /// Skip the `data/fork-snapshot` checkpoint this command normally makes.
+    ///
+    /// The snapshot buys one thing: `fork-network reset` can roll the DB back to this point.
+    /// Nothing else reads it. It is a hard-link checkpoint, so it starts free and then grows
+    /// as `amend-access-keys` modifies the DB.
+    ///
+    /// So it is disk traded for iteration speed. Keep it when working locally, or on a large
+    /// state, where `reset` is far quicker than rebuilding the DB from its source. Skip it in
+    /// automation, which rebuilds from the source image anyway and never resets.
+    #[arg(long)]
+    pub no_snapshot: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,10 +268,17 @@ impl ForkNetworkCommand {
         .await
         .global();
 
-        near_config.config.store.disable_state_snapshot();
+        // Start serving metrics before doing any work: the whole point is watching a run that
+        // may get stuck, and an endpoint that appears after the stage that hangs is useless.
+        metrics::init();
+        crate::metrics_server::spawn(&self.prometheus_addr);
 
         match &self.command {
-            SubCommand::Init(InitCmd { shard_layout_file, shard_layout_protocol_version }) => {
+            SubCommand::Init(InitCmd {
+                shard_layout_file,
+                shard_layout_protocol_version,
+                no_snapshot,
+            }) => {
                 let shard_layout_override = {
                     if let Some(file) = shard_layout_file {
                         ShardLayoutOverride::UseShardLayoutFromFile(file.clone())
@@ -263,7 +288,7 @@ impl ForkNetworkCommand {
                         ShardLayoutOverride::NoOverride
                     }
                 };
-                self.init(near_config, home_dir, &shard_layout_override)?;
+                self.init(near_config, home_dir, &shard_layout_override, *no_snapshot)?;
             }
             SubCommand::AmendAccessKeys(AmendAccessKeysCmd { batch_size }) => {
                 self.amend_access_keys(*batch_size, near_config, home_dir)?;
@@ -298,7 +323,14 @@ impl ForkNetworkCommand {
                 self.reset(near_config, home_dir)?;
             }
         };
+        metrics::set_phase(Phase::Done);
         Ok(())
+    }
+
+    fn fork_snapshot_path(near_config: &NearConfig, home_dir: &Path) -> PathBuf {
+        let store_path = home_dir
+            .join(near_config.config.store.path.clone().unwrap_or_else(|| PathBuf::from("data")));
+        store_path.join("fork-snapshot")
     }
 
     /// Checks if a DB snapshot exists.
@@ -309,15 +341,14 @@ impl ForkNetworkCommand {
         near_config: &NearConfig,
         home_dir: &Path,
     ) -> anyhow::Result<bool> {
-        let store_path = home_dir
-            .join(near_config.config.store.path.clone().unwrap_or_else(|| PathBuf::from("data")));
-        let fork_snapshot_path = store_path.join("fork-snapshot");
+        let fork_snapshot_path = Self::fork_snapshot_path(near_config, home_dir);
 
         if fork_snapshot_path.exists() && fork_snapshot_path.is_dir() {
             tracing::info!(?fork_snapshot_path, "found a DB snapshot");
             Ok(false)
         } else {
             tracing::info!(destination = ?fork_snapshot_path, "creating snapshot of original DB");
+            metrics::set_phase(Phase::Snapshot);
             // checkpointing only hot storage, because cold storage will not be changed
             checkpoint_hot_storage_and_cleanup_columns(&store, &fork_snapshot_path, None)?;
             Ok(true)
@@ -332,11 +363,31 @@ impl ForkNetworkCommand {
         near_config: &NearConfig,
         home_dir: &Path,
         shard_layout_override: &ShardLayoutOverride,
+        no_snapshot: bool,
     ) -> anyhow::Result<()> {
         // Open storage with migration
         let storage = open_storage(&home_dir, near_config).unwrap();
         let store = storage.get_hot_store();
-        assert!(self.snapshot_db(store.clone(), near_config, home_dir)?);
+        if no_snapshot {
+            let fork_snapshot_path = Self::fork_snapshot_path(near_config, home_dir);
+            if fork_snapshot_path.is_dir() {
+                tracing::warn!(
+                    ?fork_snapshot_path,
+                    "--no-snapshot was given, but a snapshot from an earlier run is still here. \
+                     No new one is made, yet this one keeps hard-linking SSTs, so it will pin \
+                     every file compaction retires during amend-access-keys. `fork-network \
+                     reset` does still work. Delete it to free that space."
+                );
+            } else {
+                tracing::warn!(
+                    "skipping the fork snapshot as requested; `fork-network reset` will not be \
+                     available for this DB and rolling back means rebuilding it from its source"
+                );
+            }
+        } else {
+            assert!(self.snapshot_db(store.clone(), near_config, home_dir)?);
+        }
+        metrics::set_phase(Phase::WriteForkInfo);
 
         let epoch_manager = EpochManager::new_arc_handle(
             store.clone(),
@@ -346,12 +397,14 @@ impl ForkNetworkCommand {
         let head = store.get_ser::<Tip>(DBCol::BlockMisc, FINAL_HEAD_KEY).unwrap();
         let shard_layout = epoch_manager.get_shard_layout(&head.epoch_id)?;
         let all_shard_uids: Vec<_> = shard_layout.shard_uids().collect();
-        // get_epoch_config_from_protocol_version
+
         let target_shard_layout = match shard_layout_override {
             ShardLayoutOverride::UseShardLayoutFromProtocolVersion(protocol_version) => {
+                // TODO(dynamic_resharding): decide how to support dynamic resharding in fork network
                 epoch_manager
                     .get_epoch_config_from_protocol_version(*protocol_version)
                     .static_shard_layout()
+                    .context("dynamic resharding not supported")?
             }
             ShardLayoutOverride::UseShardLayoutFromFile(shard_layout_file) => {
                 let layout = std::fs::read_to_string(&shard_layout_file).with_context(|| {
@@ -423,14 +476,16 @@ impl ForkNetworkCommand {
         near_config: &NearConfig,
         home_dir: &Path,
         shard_layout_override: &ShardLayoutOverride,
+        no_snapshot: bool,
     ) -> anyhow::Result<()> {
-        self.write_fork_info(near_config, home_dir, shard_layout_override)?;
+        self.write_fork_info(near_config, home_dir, shard_layout_override, no_snapshot)?;
         let mut unwanted_cols = Vec::new();
         for col in DBCol::iter() {
             if !COLUMNS_TO_KEEP.contains(&col) && !SETUP_COLUMNS_TO_KEEP.contains(&col) {
                 unwanted_cols.push(col);
             }
         }
+        metrics::set_phase(Phase::ClearColumns);
         near_store::clear_columns(
             home_dir,
             &near_config.config.store,
@@ -442,7 +497,6 @@ impl ForkNetworkCommand {
         Ok(())
     }
 
-    /// Creates a DB snapshot, then
     /// Updates the state to ensure every account has a full access key that is known to us.
     fn amend_access_keys(
         &self,
@@ -468,14 +522,19 @@ impl ForkNetworkCommand {
         let all_shard_uids = source_shard_layout.shard_uids().collect::<Vec<_>>();
         assert_eq!(all_shard_uids.len(), prev_state_roots.len());
 
-        let runtime =
-            NightshadeRuntime::from_config(home_dir, store.clone(), &near_config, epoch_manager)
-                .context("could not create the transaction runtime")?;
-        // TODO: add an option to not load them all at once. As is, this takes an insane amount of memory for mainnet state.
-        runtime
-            .get_tries()
-            .load_memtries_for_enabled_shards(&all_shard_uids, &[].into(), true)
-            .unwrap();
+        // fork-network runs with state snapshots disabled: a pending snapshot locks
+        // flat-storage head updates, which would interfere with the state rewriting
+        // done here.
+        let runtime = NightshadeRuntime::from_config_with_state_snapshot(
+            home_dir,
+            store.clone(),
+            &near_config,
+            epoch_manager,
+            StateSnapshotConfig::Disabled,
+        )
+        .context("could not create the transaction runtime")?;
+        metrics::set_phase(Phase::LoadMemtries);
+        runtime.get_tries().load_memtries_for_enabled_shards(&all_shard_uids, None, true)?;
 
         let shard_tries = runtime.get_tries();
         let target_shard_layout2 = target_shard_layout.clone();
@@ -572,9 +631,17 @@ impl ForkNetworkCommand {
         let (prev_state_roots, flat_head, _epoch_id, target_shard_layout) =
             self.get_state_roots_and_hash(store.clone(), epoch_manager.as_ref())?;
 
-        let runtime =
-            NightshadeRuntime::from_config(home_dir, store.clone(), &near_config, epoch_manager)
-                .context("could not create the transaction runtime")?;
+        // fork-network runs with state snapshots disabled: a pending snapshot locks
+        // flat-storage head updates, which would interfere with the state rewriting
+        // done here.
+        let runtime = NightshadeRuntime::from_config_with_state_snapshot(
+            home_dir,
+            store.clone(),
+            &near_config,
+            epoch_manager,
+            StateSnapshotConfig::Disabled,
+        )
+        .context("could not create the transaction runtime")?;
         let runtime_config = runtime.get_runtime_config(protocol_version);
 
         let shard_uids = target_shard_layout.shard_uids().collect::<Vec<_>>();
@@ -584,7 +651,9 @@ impl ForkNetworkCommand {
         );
 
         // 2. Update the epoch configs.
-        // We only fork mainnet for now, so we use mainnet epoch configs as base ones.
+        // We always use mainnet epoch configs as the base, then override the shard
+        // layout to match the actual state (the source chain may have a different
+        // shard layout than mainnet).
         let base_epoch_config_store =
             EpochConfigStore::for_chain_id(near_primitives::chains::MAINNET, None)
                 .expect("Could not load the EpochConfigStore for mainnet.");
@@ -592,6 +661,7 @@ impl ForkNetworkCommand {
             base_epoch_config_store,
             protocol_version,
             num_seats,
+            Some(&target_shard_layout),
             home_dir,
         )?;
 
@@ -635,15 +705,14 @@ impl ForkNetworkCommand {
             original_genesis_config,
             genesis_file,
             epoch_config,
+            target_shard_layout,
             new_state_roots,
             new_validator_accounts,
         )
     }
 
     /// Reads configuration patches for sharded benchmark.
-    /// For now reads only epoch config and number of accounts per shard to
-    /// benchmark.
-    fn read_patches(patches_path: &Path) -> anyhow::Result<(EpochConfig, u64, u64)> {
+    fn read_patches(patches_path: &Path) -> anyhow::Result<(EpochConfig, u64, u64, u64)> {
         let epoch_config_path = patches_path.join("epoch_configs/template.json");
         let epoch_config: EpochConfig =
             serde_json::from_str(&std::fs::read_to_string(epoch_config_path)?)?;
@@ -652,7 +721,11 @@ impl ForkNetworkCommand {
             serde_json::from_str(&std::fs::read_to_string(params_path)?)?;
         let num_accounts = params["num_accounts"].as_u64().unwrap();
         let chunk_producers = params["chunk_producers"].as_u64().unwrap();
-        Ok((epoch_config, num_accounts, chunk_producers))
+        let num_rpcs = match params.get("rpcs") {
+            Some(v) => v.as_u64().expect("\"rpcs\" in params.json must be a valid u64"),
+            None => 0,
+        };
+        Ok((epoch_config, num_accounts, chunk_producers, num_rpcs))
     }
 
     /// Sets genesis block to be able to write accounts to the state.
@@ -696,9 +769,11 @@ impl ForkNetworkCommand {
         let store = storage.get_hot_store();
 
         // 1. Create default genesis and override its fields with given parameters.
-        let (epoch_config, num_accounts_per_shard, chunk_producers) =
+        let (epoch_config, num_accounts_per_shard, chunk_producers, num_rpcs) =
             Self::read_patches(patches_path)?;
-        let target_shard_layout = &epoch_config.static_shard_layout();
+        // TODO(dynamic_resharding): decide how to support dynamic resharding in fork network
+        let target_shard_layout =
+            &epoch_config.static_shard_layout().context("dynamic resharding not supported")?;
         let validators = Self::read_validators(validators, home_dir)?;
         let num_seats = num_seats.unwrap_or(validators.len() as NumSeats);
         let mut genesis = Genesis::from_account_infos(
@@ -713,7 +788,12 @@ impl ForkNetworkCommand {
         let genesis_protocol_version = genesis.config.protocol_version;
         genesis.config.epoch_length = epoch_length;
         genesis.config.chain_id.clone_from(chain_id);
-        initialize_sharded_genesis_state(store.clone(), &genesis, &epoch_config, Some(home_dir));
+        initialize_sharded_genesis_state(
+            store.clone(),
+            &genesis,
+            target_shard_layout,
+            Some(home_dir),
+        );
         genesis.to_file(home_dir.join(&near_config.config.genesis_file));
         near_config.genesis = genesis.clone();
 
@@ -730,13 +810,22 @@ impl ForkNetworkCommand {
             base_epoch_config_store,
             genesis_protocol_version,
             &Some(num_seats),
+            None,
             home_dir,
         )?;
         let epoch_manager =
             EpochManager::new_arc_handle(store.clone(), &genesis.config, Some(home_dir));
-        let runtime =
-            NightshadeRuntime::from_config(home_dir, store, &near_config, epoch_manager.clone())
-                .context("could not create the transaction runtime")?;
+        // fork-network runs with state snapshots disabled: a pending snapshot locks
+        // flat-storage head updates, which would interfere with the state rewriting
+        // done here.
+        let runtime = NightshadeRuntime::from_config_with_state_snapshot(
+            home_dir,
+            store,
+            &near_config,
+            epoch_manager.clone(),
+            StateSnapshotConfig::Disabled,
+        )
+        .context("could not create the transaction runtime")?;
         let chain_genesis = ChainGenesis::new(&genesis.config);
         Self::set_genesis_block(
             epoch_manager.as_ref(),
@@ -756,6 +845,7 @@ impl ForkNetworkCommand {
             target_shard_layout,
             num_accounts_per_shard,
             chunk_producers,
+            num_rpcs,
         )?;
         tracing::info!("creating a new genesis");
         backup_genesis_file(home_dir, &near_config)?;
@@ -764,6 +854,7 @@ impl ForkNetworkCommand {
             genesis.config,
             near_config.config.genesis_file.clone(),
             epoch_config,
+            target_shard_layout.clone(),
             state_roots.clone(),
             validators,
         )?;
@@ -873,10 +964,11 @@ impl ForkNetworkCommand {
         let store_path = home_dir
             .join(near_config.config.store.path.clone().unwrap_or_else(|| PathBuf::from("data")));
         // '/data' prefix comes from the use of `checkpoint_hot_storage_and_cleanup_columns` fn
-        let fork_snapshot_path = store_path.join("fork-snapshot/data");
+        let fork_snapshot_path = Self::fork_snapshot_path(near_config, home_dir).join("data");
         if !Path::new(&fork_snapshot_path).exists() {
             panic!("Fork snapshot does not exist");
         }
+        metrics::set_phase(Phase::Reset);
         tracing::info!("removing all current data");
         for entry in std::fs::read_dir(&store_path)? {
             let entry = entry?;
@@ -904,6 +996,7 @@ impl ForkNetworkCommand {
         base_epoch_config_store: EpochConfigStore,
         first_version: ProtocolVersion,
         num_seats: &Option<NumSeats>,
+        shard_layout_override: Option<&ShardLayout>,
         home_dir: &Path,
     ) -> anyhow::Result<EpochConfig> {
         let epoch_config_dir = home_dir.join("epoch_configs");
@@ -921,6 +1014,22 @@ impl ForkNetworkCommand {
                 config.num_block_producer_seats = *num_seats;
                 config.num_chunk_producer_seats = *num_seats;
                 config.num_chunk_validator_seats = *num_seats;
+            }
+            if let Some(shard_layout) = shard_layout_override {
+                // Only pin versions that already had a static layout. Once dynamic resharding is
+                // enabled the layout comes from EpochInfo, and forcing it static here would
+                // disable resharding on the fork -- which is one of the things a fork exists to
+                // exercise.
+                if config.shard_layout_config.static_shard_layout().is_some() {
+                    config.shard_layout_config =
+                        ShardLayoutConfig::Static { shard_layout: shard_layout.clone() };
+                } else {
+                    tracing::warn!(
+                        target: "near", version,
+                        "shard layout override ignored: this protocol version uses dynamic \
+                         resharding, so the layout is determined per-epoch rather than by config"
+                    );
+                }
             }
             new_epoch_configs.insert(version, Arc::new(config));
         }
@@ -960,15 +1069,38 @@ impl ForkNetworkCommand {
         let mut receipts_tracker =
             DelayedReceiptTracker::new(shard_uid, target_shard_layout.shard_ids().count());
 
+        let shard_metrics = ShardMetrics::new(shard_uid);
+        shard_metrics.set_phase(ShardPhase::Pass1);
+        let scan = shard_metrics.pass1();
+
         // Iterate over the whole flat storage and do the necessary changes to have access to all accounts.
         let mut ref_keys_retrieved = 0;
         let mut records_not_parsed = 0;
         let mut records_parsed = 0;
+        let mut keys_scanned: u64 = 0;
 
         for (key, flat_value) in store.flat_store().iter(shard_uid) {
+            keys_scanned += 1;
+            scan.key_scanned();
+            if keys_scanned.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
+                let position = scan.report_position(keys_scanned, &key);
+                tracing::info!(
+                    ?shard_uid,
+                    keys_scanned,
+                    position,
+                    // Which trie column the scan is in. `position` alone is misleading here:
+                    // ContractData dwarfs every other column, so pass 1 sits around 0.4 for
+                    // hours and reads as stuck. The column moving is the honest progress.
+                    column = key.first().copied().unwrap_or_default(),
+                    ref_keys_retrieved,
+                    records_parsed,
+                    "pass 1 scanning"
+                );
+            }
             let (key, value) = match flat_value {
                 FlatStateValue::Ref(ref_value) => {
                     ref_keys_retrieved += 1;
+                    shard_metrics.ref_value_retrieved();
                     (key, trie_storage.retrieve_raw_bytes(&ref_value.hash)?.to_vec())
                 }
                 FlatStateValue::Inlined(value) => (key, value),
@@ -982,7 +1114,7 @@ impl ForkNetworkCommand {
                             has_full_key.insert(account_id.clone());
                         }
                         let new_account_id = map_account(&account_id, None);
-                        let replacement = map_key(&public_key, None);
+                        let replacement = map_key_handle(&public_key, None);
                         let new_shard_id =
                             target_shard_layout.account_id_to_shard_id(&new_account_id);
                         let new_shard_idx =
@@ -1001,7 +1133,7 @@ impl ForkNetworkCommand {
                             has_full_key.insert(account_id.clone());
                         }
                         let new_account_id = map_account(&account_id, None);
-                        let replacement = map_key(&public_key, None);
+                        let replacement = map_key_handle(&public_key, None);
                         let new_shard_id =
                             target_shard_layout.account_id_to_shard_id(&new_account_id);
                         let new_shard_idx =
@@ -1058,8 +1190,10 @@ impl ForkNetworkCommand {
                     }
                 }
                 records_parsed += 1;
+                shard_metrics.record_parsed();
             } else {
                 records_not_parsed += 1;
+                shard_metrics.record_not_parsed();
             }
             if storage_mutator.should_commit(batch_size) {
                 tracing::info!(?shard_uid, ref_keys_retrieved, records_parsed,);
@@ -1075,8 +1209,10 @@ impl ForkNetworkCommand {
             storage_mutator = make_storage_mutator(update_state.clone())?;
         }
 
+        scan.report_complete();
         tracing::info!(
             ?shard_uid,
+            keys_scanned,
             ref_keys_retrieved,
             records_parsed,
             records_not_parsed,
@@ -1088,10 +1224,29 @@ impl ForkNetworkCommand {
         // Remember that we kept track of accounts with full access keys in `has_full_key`.
         // Iterating over the whole flat state is very fast compared to writing all the updates.
         // TODO: Just remember what accounts we saw in the above iteration
+        // Pass 1 rewrote flat state as it went, so its key count is close to, but not exactly,
+        // what pass 2 will scan. It is still a far better denominator than a keyspace estimate.
+        shard_metrics.set_keys_expected(keys_scanned);
+        shard_metrics.set_phase(ShardPhase::Pass2);
+        let scan = shard_metrics.pass2(keys_scanned);
         let mut num_added = 0;
         let mut num_accounts = 0;
+        let mut keys_scanned: u64 = 0;
         for (key, _) in store.flat_store().iter(shard_uid) {
-            if key[0] == col::ACCOUNT {
+            keys_scanned += 1;
+            scan.key_scanned();
+            if keys_scanned.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
+                let position = scan.report_position(keys_scanned, &key);
+                tracing::info!(
+                    ?shard_uid,
+                    keys_scanned,
+                    position,
+                    num_accounts,
+                    num_added,
+                    "pass 2 scanning"
+                );
+            }
+            if key.first() == Some(&col::ACCOUNT) {
                 num_accounts += 1;
                 let account_id = match parse_account_id_from_account_key(&key) {
                     Ok(account_id) => account_id,
@@ -1125,14 +1280,24 @@ impl ForkNetworkCommand {
                     AccessKey::full_access(),
                 )?;
                 num_added += 1;
+                shard_metrics.access_key_added();
                 if storage_mutator.should_commit(batch_size) {
+                    tracing::info!(
+                        ?shard_uid,
+                        keys_scanned,
+                        num_accounts,
+                        num_added,
+                        "pass 2 commit"
+                    );
                     storage_mutator.commit()?;
                     storage_mutator = make_storage_mutator(update_state.clone())?;
                 }
             }
         }
-        tracing::info!(?shard_uid, num_accounts, num_added, "pass 2 done");
+        scan.report_complete();
+        tracing::info!(?shard_uid, keys_scanned, num_accounts, num_added, "pass 2 done");
         storage_mutator.commit()?;
+        shard_metrics.set_phase(ShardPhase::Done);
         Ok(receipts_tracker)
     }
 
@@ -1175,6 +1340,8 @@ impl ForkNetworkCommand {
             &source_state_roots,
         )?;
 
+        metrics::init_shards(&shard_uids);
+        metrics::set_phase(Phase::PrepareState);
         // the try_fold().try_reduce() will give a Vec<> of the return values and return early if one fails
         let receipt_trackers = shard_uids
             .into_par_iter()
@@ -1208,6 +1375,7 @@ impl ForkNetworkCommand {
             &update_state,
         );
         let shard_tries = runtime.get_tries();
+        metrics::set_phase(Phase::BandwidthScheduler);
         crate::storage_mutator::write_bandwidth_scheduler_state(
             &shard_tries,
             &source_shard_layout,
@@ -1222,6 +1390,7 @@ impl ForkNetworkCommand {
             &target_shard_layout,
             &update_state,
         );
+        metrics::set_phase(Phase::DelayedReceipts);
         crate::delayed_receipts::write_delayed_receipts(
             &shard_tries,
             &update_state,
@@ -1230,6 +1399,7 @@ impl ForkNetworkCommand {
             &target_shard_layout,
             &default_key,
         )?;
+        metrics::set_phase(Phase::FinalizeState);
         crate::storage_mutator::finalize_state(
             &shard_tries,
             &source_shard_layout,
@@ -1303,6 +1473,20 @@ impl ForkNetworkCommand {
         Ok(new_validator_accounts)
     }
 
+    /// Returns one account prefix per shard, suitable for generating accounts
+    /// that land in the correct shard.
+    fn shard_account_prefixes(shard_layout: &ShardLayout) -> Vec<AccountId> {
+        let boundary_account_ids = shard_layout.boundary_accounts().clone();
+        if boundary_account_ids.is_empty() {
+            // Single shard — return one prefix that lands in the only shard.
+            return vec!["00".parse::<AccountId>().unwrap()];
+        }
+        let first_boundary_account_id = boundary_account_ids[0].clone();
+        let first_account_id =
+            "0".repeat(first_boundary_account_id.len()).parse::<AccountId>().unwrap();
+        vec![first_account_id].into_iter().chain(boundary_account_ids).collect()
+    }
+
     /// Adds `num_accounts_per_shard` accounts to each shard.
     /// Writes them to state and to the disk.
     /// Returns the new state roots.
@@ -1316,6 +1500,7 @@ impl ForkNetworkCommand {
         shard_layout: &ShardLayout,
         num_accounts_per_shard: u64,
         chunk_producers: u64,
+        num_rpcs: u64,
     ) -> anyhow::Result<Vec<StateRoot>> {
         #[derive(serde::Serialize, Clone)]
         struct AccountData {
@@ -1333,14 +1518,7 @@ impl ForkNetworkCommand {
 
         let liquid_balance = Balance::from_near(100_000_000);
         let storage_bytes = runtime_config.fees.storage_usage_config.num_bytes_account;
-        let boundary_account_ids = shard_layout.boundary_accounts().clone();
-        let first_boundary_account_id = boundary_account_ids[0].clone();
-        let first_account_id =
-            "0".repeat(first_boundary_account_id.len()).parse::<AccountId>().unwrap();
-        let account_prefixes = vec![first_account_id]
-            .into_iter()
-            .chain(boundary_account_ids.into_iter())
-            .collect::<Vec<_>>();
+        let account_prefixes = Self::shard_account_prefixes(shard_layout);
         for (account_prefix_idx, account_prefix) in account_prefixes.into_iter().enumerate() {
             tracing::info!(
                 %account_prefix_idx,
@@ -1367,7 +1545,7 @@ impl ForkNetworkCommand {
             let shard_id = shard_layout.get_shard_id(account_prefix_idx).unwrap();
             let num_shards = shard_layout.num_shards();
             assert!(
-                chunk_producers % num_shards == 0,
+                chunk_producers.is_multiple_of(num_shards),
                 "chunk_producers ({}) must be divisible by the number of shards ({})",
                 chunk_producers,
                 num_shards
@@ -1431,6 +1609,93 @@ impl ForkNetworkCommand {
             state_roots = storage_mutator.commit()?;
         }
 
+        // Create probe accounts (2 per shard) for the RPC probe.
+        // Each probe account gets one access key per RPC node so that write
+        // probes on multiple RPC nodes don't collide on nonces.
+        if num_rpcs > 0 {
+            let state_roots_map: HashMap<ShardUId, StateRoot> = shard_uids
+                .iter()
+                .enumerate()
+                .map(|(idx, shard_uid)| (*shard_uid, state_roots[idx]))
+                .collect();
+            let update_state = ShardUpdateState::new_update_state(
+                &flat_store,
+                &shard_layout,
+                &shard_layout,
+                &state_roots_map,
+            )?;
+            let mut storage_mutator =
+                StorageMutator::new(runtime.get_tries(), update_state, shard_layout.clone())?;
+
+            let probe_prefixes = Self::shard_account_prefixes(shard_layout);
+
+            // per_rpc_accounts[rpc_idx] = vec of AccountData for that RPC's file.
+            let mut per_rpc_accounts: Vec<Vec<AccountData>> =
+                (0..num_rpcs).map(|_| Vec::new()).collect();
+
+            for (shard_idx, account_prefix) in probe_prefixes.into_iter().enumerate() {
+                for probe_idx in 0..2 {
+                    let account_id =
+                        format!("{account_prefix}_probe_{probe_idx}").parse::<AccountId>().unwrap();
+                    let actual_shard_idx = shard_layout
+                        .get_shard_index(shard_layout.account_id_to_shard_id(&account_id))
+                        .unwrap();
+                    assert!(
+                        actual_shard_idx == shard_idx,
+                        "probe account {account_id} landed in shard {actual_shard_idx}, expected {shard_idx}"
+                    );
+                    storage_mutator.set_account(
+                        shard_idx,
+                        account_id.clone(),
+                        Account::new(
+                            liquid_balance,
+                            Balance::ZERO,
+                            AccountContract::None,
+                            storage_bytes,
+                        ),
+                    )?;
+
+                    // Create one access key per RPC node.
+                    for rpc_idx in 0..num_rpcs {
+                        let key_seed = format!("{account_id}_rpc_{rpc_idx}");
+                        let secret_key =
+                            SecretKey::from_seed(near_crypto::KeyType::ED25519, &key_seed);
+                        let public_key = secret_key.public_key();
+
+                        storage_mutator.set_access_key(
+                            shard_idx,
+                            account_id.clone(),
+                            public_key.clone(),
+                            AccessKey::full_access(),
+                        )?;
+
+                        per_rpc_accounts[rpc_idx as usize].push(AccountData {
+                            account_id: account_id.clone(),
+                            public_key: public_key.to_string(),
+                            secret_key: secret_key.to_string(),
+                            nonce: 0,
+                        });
+                    }
+                }
+            }
+
+            state_roots = storage_mutator.commit()?;
+
+            // Write one probe accounts file per RPC node.
+            for rpc_idx in 0..num_rpcs {
+                let filename = format!("probe_accounts_rpc_{rpc_idx}.json");
+                let path = accounts_path.join(&filename);
+                let file = File::create(&path)?;
+                let writer = BufWriter::new(file);
+                serde_json::to_writer(writer, &per_rpc_accounts[rpc_idx as usize])?;
+            }
+            tracing::info!(
+                num_probe_accounts = per_rpc_accounts[0].len(),
+                num_rpcs,
+                "created probe accounts with per-rpc access keys"
+            );
+        }
+
         Ok(state_roots)
     }
 
@@ -1443,33 +1708,18 @@ impl ForkNetworkCommand {
         original_config: GenesisConfig,
         genesis_file: String,
         epoch_config: EpochConfig,
+        // The layout the fork was built with. Passed in rather than read back out of
+        // `epoch_config`, which has no static layout once dynamic resharding is enabled.
+        shard_layout: ShardLayout,
         new_state_roots: Vec<StateRoot>,
         new_validator_accounts: Vec<AccountInfo>,
     ) -> anyhow::Result<()> {
-        let shard_layout = epoch_config.static_shard_layout();
-        // TODO: deprecate these fields as unused.
-        let num_block_producer_seats_per_shard = vec![
-            original_config
-                .num_block_producer_seats_per_shard[0];
-            shard_layout.num_shards() as usize
-        ];
-        let avg_hidden_validator_seats_per_shard =
-            if original_config.avg_hidden_validator_seats_per_shard.is_empty() {
-                Vec::new()
-            } else {
-                vec![
-                    original_config.avg_hidden_validator_seats_per_shard[0];
-                    shard_layout.num_shards() as usize
-                ]
-            };
         let new_config = GenesisConfig {
             chain_id: original_config.chain_id,
             genesis_height: original_config.genesis_height,
             genesis_time: original_config.genesis_time,
             epoch_length: original_config.epoch_length,
             num_block_producer_seats: epoch_config.num_block_producer_seats,
-            num_block_producer_seats_per_shard,
-            avg_hidden_validator_seats_per_shard,
             block_producer_kickout_threshold: 0,
             chunk_producer_kickout_threshold: 0,
             chunk_validator_only_kickout_threshold: 0,
@@ -1481,7 +1731,6 @@ impl ForkNetworkCommand {
             minimum_stake_divisor: epoch_config.minimum_stake_divisor,
             protocol_upgrade_stake_threshold: epoch_config.protocol_upgrade_stake_threshold,
             shard_layout,
-            num_chunk_only_producer_seats: epoch_config.num_chunk_only_producer_seats,
             minimum_validators_per_shard: epoch_config.minimum_validators_per_shard,
             minimum_stake_ratio: epoch_config.minimum_stake_ratio,
             shuffle_shard_assignment_for_chunk_producers: epoch_config

@@ -1,3 +1,5 @@
+use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
+use crate::env::test_env::TestEnv;
 use near_async::messaging::CanSend;
 use near_async::time::{FakeClock, Utc};
 use near_chain::{Block, Provenance};
@@ -19,9 +21,6 @@ use near_store::{ShardUId, TrieConfig};
 use rand::seq::IteratorRandom;
 use rand::{Rng, thread_rng};
 use std::collections::{HashMap, HashSet};
-
-use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
-use crate::env::test_env::TestEnv;
 
 #[test]
 // TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
@@ -261,7 +260,7 @@ fn run_chain_for_some_blocks_while_sending_money_around(
                 // get a chance to produce the txn if they don't track the shard.
                 for tx_processor in &env.rpc_handlers {
                     match tx_processor.process_tx(txn.clone(), false, false) {
-                        ProcessTxResponse::NoResponse => panic!("No response"),
+                        ProcessTxResponse::Dropped => panic!("transaction was dropped"),
                         ProcessTxResponse::InvalidTx(err) => panic!("Invalid tx: {}", err),
                         _ => {}
                     }

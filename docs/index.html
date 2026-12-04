@@ -361,350 +361,85 @@
     <div class="hero-logo">&#8734;</div>
     <h1>Bitcoin <span>Infinity</span></h1>
     <p class="tagline">
-      What if Bitcoin was fast, programmable, and still worked with every wallet you already use?
+      A blockchain with smart contracts, Bitcoin addresses, and its own native asset, BIT.
     </p>
-    <div class="hero-badges">
-      <span class="badge"><span class="dot"></span> 1-second finality</span>
-      <span class="badge"><span class="dot"></span> 204 RPC methods</span>
-      <span class="badge"><span class="dot"></span> Smart contracts</span>
-      <span class="badge"><span class="dot"></span> Same Bitcoin keys</span>
-    </div>
   </div>
 
-  <!-- Problem / Solution -->
   <section>
-    <h2>The <span>problem</span> with Bitcoin today</h2>
-    <p class="subtitle">
-      Bitcoin proved that decentralized digital money works. But after 15 years, its limitations are holding it back from what it could be.
-    </p>
-    <div class="two-col">
-      <div class="problem-card">
-        <h3>Bitcoin today</h3>
-        <ul>
-          <li>Transactions take 10&ndash;60 minutes to confirm</li>
-          <li>The network handles about 7 transactions per second</li>
-          <li>No smart contracts &mdash; your coins just sit there</li>
-          <li>High fees during busy periods</li>
-          <li>Enormous energy consumption for mining</li>
-        </ul>
-      </div>
-      <div class="solution-card">
-        <h3>Bitcoin Infinity</h3>
-        <ul>
-          <li>Transactions confirm in about 1 second</li>
-          <li>1,000,000+ TPS (70 shards, stateless validation)</li>
-          <li>Full smart contracts &mdash; DeFi, NFTs, anything</li>
-          <li>Predictable, low fees</li>
-          <li>Proof of Stake &mdash; 99.9% less energy</li>
-        </ul>
-      </div>
-    </div>
-  </section>
-
-  <!-- The big idea -->
-  <section>
-    <h2>The <span>big idea</span></h2>
-    <p class="subtitle">
-      Bitcoin Infinity keeps everything people love about Bitcoin &mdash; the addresses, the keys, the wallets &mdash; and replaces the slow, limited engine underneath with a modern blockchain.
-    </p>
-    <div class="diagram-wrap">
-      <div class="diagram">
-        <div class="box wallet">
-          Your Bitcoin Wallet
-          <small>Sparrow, Electrum, etc.</small>
-        </div>
-        <div class="arrow">&rarr;</div>
-        <div class="box proxy">
-          Translation Layer
-          <small>Speaks Bitcoin, runs smart contracts</small>
-        </div>
-        <div class="arrow">&rarr;</div>
-        <div class="box chain">
-          Bitcoin Infinity
-          <small>1s blocks, smart contracts</small>
-        </div>
-      </div>
-      <p style="color: var(--muted); margin-top: 20px; font-size: 14px;">
-        Your wallet connects the same way it always does. It has no idea the engine changed.
-      </p>
-    </div>
-  </section>
-
-  <!-- How it works -->
-  <section>
-    <h2>How it <span>works</span></h2>
-    <p class="subtitle">
-      Three steps. No new software to learn. No new seed phrases to write down.
-    </p>
-    <div class="steps">
-      <div class="step">
-        <div class="num">1</div>
-        <h3>Keep your keys</h3>
-        <p>Your existing Bitcoin private keys and addresses work as-is. Your identity on the new chain is your Bitcoin address.</p>
-      </div>
-      <div class="step">
-        <div class="num">2</div>
-        <h3>Connect your wallet</h3>
-        <p>Point any Bitcoin wallet at the Bitcoin Infinity RPC endpoint. It speaks the exact same language as Bitcoin Core &mdash; all 204 commands.</p>
-      </div>
-      <div class="step">
-        <div class="num">3</div>
-        <h3>Do more with your coins</h3>
-        <p>Send in 1 second. Earn yield. Interact with smart contracts. Your coins are no longer limited by Bitcoin's 2009 design.</p>
-      </div>
-    </div>
-  </section>
-
-  <!-- Comparison -->
-  <section>
-    <h2>Side by <span>side</span></h2>
-    <p class="subtitle">
-      A direct comparison of how Bitcoin works today versus on Bitcoin Infinity.
-    </p>
-    <div style="overflow-x: auto;">
-    <table class="comparison">
-      <thead>
-        <tr>
-          <th></th>
-          <th class="btc">Bitcoin</th>
-          <th class="infinity">Bitcoin Infinity</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>Confirmation time</td>
-          <td>~10 minutes (1 block)</td>
-          <td>~1 second</td>
-        </tr>
-        <tr>
-          <td>Throughput</td>
-          <td>~7 transactions/sec</td>
-          <td>1,000,000+ TPS (70 shards); ~14,800 TPS per shard</td>
-        </tr>
-        <tr>
-          <td>Smart contracts</td>
-          <td>Very limited (Script)</td>
-          <td>Full (WebAssembly)</td>
-        </tr>
-        <tr>
-          <td>Energy usage</td>
-          <td>Proof of Work (high)</td>
-          <td>Proof of Stake (minimal)</td>
-        </tr>
-        <tr>
-          <td>Your keys</td>
-          <td>secp256k1</td>
-          <td>Same secp256k1 keys</td>
-        </tr>
-        <tr>
-          <td>Your address</td>
-          <td>bc1q..., 1..., 3...</td>
-          <td>Same addresses, same formats</td>
-        </tr>
-        <tr>
-          <td>Wallet compatibility</td>
-          <td>Native</td>
-          <td>Native (204 RPC methods)</td>
-        </tr>
-        <tr>
-          <td>DeFi, NFTs, dApps</td>
-          <td>Requires sidechains/L2s</td>
-          <td>Built in</td>
-        </tr>
-        <tr>
-          <td>Smallest unit</td>
-          <td>1 satoshi (10<sup>-8</sup> BTC)</td>
-          <td>1 finney (10<sup>-16</sup> BTC)</td>
-        </tr>
-      </tbody>
-    </table>
-    </div>
-    <p class="subtitle">
-      Throughput numbers are reported using a single-shard baseline and explicit shard-scaling assumptions.
-      See <a href="benchmark-methodology.md" style="color: var(--orange);">benchmark methodology</a>
-      , <a href="rpc-compatibility-matrix.md" style="color: var(--orange);">RPC compatibility matrix</a>,
-      and <a href="rpc-error-codes.md" style="color: var(--orange);">RPC error code reference</a>.
-    </p>
-  </section>
-
-  <!-- Features -->
-  <section>
-    <h2>What you <span>get</span></h2>
-    <p class="subtitle">
-      Everything from Bitcoin, plus everything that modern blockchains offer.
-    </p>
+    <h2>From Bitcoin snapshot to <span>BIT balance</span></h2>
+    <p class="subtitle">The genesis tool reads a Bitcoin UTXO snapshot, totals supported outputs by address, and allocates BIT to those addresses on a separate ledger. One satoshi in the snapshot maps to 10<sup>16</sup> yoctoBIT. Spending BIT leaves the corresponding BTC on Bitcoin.</p>
     <div class="features">
       <div class="feature">
-        <div class="icon">&#128273;</div>
-        <h3>Your keys, your coins</h3>
-        <p>Your existing Bitcoin private key is your identity. No migration, no new seed phrase, no trust required.</p>
+        <h3>Account ownership</h3>
+        <p>For a P2PKH or P2WPKH account, the runtime can verify that a recovered secp256k1 public key derives the account address. Early pay-to-public-key outputs use the public key’s original encoding to derive a P2PKH address.</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9889;</div>
-        <h3>Instant transfers</h3>
-        <p>Send to any Bitcoin address and it confirms in about one second. No more watching the mempool and waiting.</p>
+        <h3>Wallet integration</h3>
+        <p>The RPC adapter implements a subset of Bitcoin Core behavior over account-based state. Check the supported calls for your wallet. <a href="rpc-compatibility-matrix.md">RPC compatibility matrix</a> · <a href="sparrow-testnet-walkthrough.md">Tested PSBT workflow</a></p>
       </div>
       <div class="feature">
-        <div class="icon">&#128221;</div>
-        <h3>Smart contracts</h3>
-        <p>Write programs that run on-chain using WebAssembly. Build DeFi, NFTs, DAOs, or anything else &mdash; all using your Bitcoin address.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128176;</div>
-        <h3>Low, predictable fees</h3>
-        <p>No more fee spikes. Transactions cost a fraction of a cent with predictable gas pricing.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#127758;</div>
-        <h3>Wallet compatible</h3>
-        <p>Sparrow, Electrum, Bitcoin Core &mdash; any wallet that speaks Bitcoin RPC connects without changes. All 204 commands are supported.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#127793;</div>
-        <h3>Energy efficient</h3>
-        <p>Proof of Stake consensus uses 99.9% less energy than Bitcoin mining. Secure without the waste.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128256;</div>
-        <h3>UTXO snapshot import</h3>
-        <p>Every existing Bitcoin balance can be imported at genesis. If you own BTC today, your balance is already there.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128679;</div>
-        <h3>Open source</h3>
-        <p>The full stack is open source. The translation layer, the modified chain, the genesis tools &mdash; all public and auditable.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128272;</div>
-        <h3>Hardened wallet security</h3>
-        <p>Wallet encryption uses ChaCha20-Poly1305 authenticated encryption with a 100,000-round key derivation. Constant-time auth checks prevent timing attacks. Sensitive files are locked to owner-only permissions.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128301;</div>
-        <h3>Sub-satoshi precision: the finney</h3>
-        <p>Bitcoin's smallest unit is the satoshi. Bitcoin Infinity goes further &mdash; introducing the <strong>finney</strong>, named after <a href="https://en.wikipedia.org/wiki/Hal_Finney_(computer_scientist)" style="color: var(--blue);">Hal Finney</a>, the first person to ever receive a Bitcoin transaction. One satoshi equals 100 million finneys, enabling micropayments that Bitcoin simply can't express.</p>
+        <h3>Smart contracts and fees</h3>
+        <p>The nearcore-based runtime executes WebAssembly contracts. Transaction fees depend on gas usage and the chain’s gas price.</p>
       </div>
     </div>
   </section>
 
-  <!-- Technical under the hood -->
   <section>
-    <h2>Under the <span>hood</span></h2>
-    <p class="subtitle">
-      For the technically curious &mdash; here's what makes this possible.
-    </p>
-    <div class="features">
-      <div class="feature">
-        <h3>Custom execution runtime</h3>
-        <p>Bitcoin Infinity is built on a high-performance PoS runtime where Bitcoin addresses are first-class account identifiers. When you send coins to a Bitcoin address, the chain creates an account automatically.</p>
-      </div>
-      <div class="feature">
-        <h3>RPC translation proxy</h3>
-        <p>A lightweight Rust service sits between your wallet and the chain. It translates all 204 Bitcoin Core RPC commands into native chain calls in real time. Your wallet never knows the difference.</p>
-      </div>
-      <div class="feature">
-        <h3>Native signature verification</h3>
-        <p>The chain verifies Bitcoin-format secp256k1 signatures natively. When you sign a transaction with your Bitcoin key, the chain recovers your public key and verifies it matches your address.</p>
-      </div>
-      <div class="feature">
-        <h3>Genesis UTXO import</h3>
-        <p>A genesis builder tool reads Bitcoin's UTXO snapshot and converts every balance into a Bitcoin Infinity account. One satoshi equals 10^16 yoctoBIT, preserving full precision.</p>
-      </div>
-    </div>
+    <h2>What the <span>testnet measured</span></h2>
+    <p class="subtitle">In the March 5, 2026 single-shard benchmark, the 20-second baseline targeted 1,000 transactions per second. The generator reported a mean of 621 and a peak of 889 transactions per second from its chunk-inclusion samples. End-to-end wallet finality and throughput on a public multi-shard network require separate measurements. <a href="benchmark-artifacts/release-candidate-20260305T170837Z/summary.json">Recorded results</a> · <a href="benchmark-methodology.md">Methodology</a></p>
   </section>
 
-  <!-- Satoshi's coins -->
+  <!-- Patoshi balance policy -->
   <section>
-    <h2>What happens to <span>Satoshi's coins</span>?</h2>
+    <h2>How the <span>Patoshi balance floor</span> works</h2>
     <p class="subtitle">
-      Roughly 1.1 million Bitcoin are believed to belong to Satoshi Nakamoto. On Bitcoin today, they just sit there doing nothing. On Bitcoin Infinity, they secure the entire network &mdash; and fund its future.
+      The genesis fix imports a CSV of Bitcoin addresses tagged by the Patoshi heuristic. Each matching address keeps its full snapshot allocation in BIT at the original address. The import applies to newly generated genesis files on Bitcoin Infinity.
     </p>
     <div class="features">
       <div class="feature">
         <div class="icon">&#128274;</div>
-        <h3>Permanently locked, never lost</h3>
-        <p>Satoshi's original balances are frozen at their exact genesis amount. They can never be spent, transferred, or moved to any regular address. The coins are preserved on-chain, not abandoned.</p>
+        <h3>Per-account genesis floor</h3>
+        <p>Under the v89 design, each v2 lock protects the account's original BIT allocation while locked. Attribution is tentative. Authorizations come from the original address.</p>
       </div>
       <div class="feature">
         <div class="icon">&#9879;</div>
-        <h3>Put to work securing the network</h3>
-        <p>Instead of sitting idle, these coins are staked &mdash; actively validating transactions and securing Bitcoin Infinity through Proof of Stake. Over a million BTC worth of security, working for everyone.</p>
+        <h3>Owner-authorized staking</h3>
+        <p>The owner can sign a stake authorization. A separate funded wallet submits it and pays the fee. Validator rewards depend on eligibility and performance.</p>
       </div>
       <div class="feature">
         <div class="icon">&#127974;</div>
-        <h3>Rewards fund the Bitcoin Infinity Foundation</h3>
-        <p>Staking earns rewards. Since the original balance can't be touched, any excess above the genesis amount goes to a foundation that funds ongoing development, audits, and ecosystem growth. Satoshi's coins become the endowment for Bitcoin's future.</p>
+        <h3>Liquid excess above the floor</h3>
+        <p>At an epoch transition the runtime can sweep available liquid BIT above the genesis floor to the liquid balance of the foundation account (<code>near</code>).</p>
       </div>
       <div class="feature">
         <div class="icon">&#128275;</div>
-        <h3>If Satoshi comes back, they get their coins</h3>
-        <p>There's a built-in unlock mechanism. If Satoshi (or anyone holding the original private keys) signs a cryptographic challenge that could only be produced after Bitcoin Infinity launched, the coins are unlocked after a 7-day public waiting period. Until then, they work for the network.</p>
+        <h3>Owner-authorized unlock</h3>
+        <p>The owner signs an unlock request and a separate funded wallet submits it and pays the fee. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps.</p>
       </div>
     </div>
     <div class="diagram-wrap" style="margin-top: 32px;">
-      <h3 style="margin-bottom: 16px; font-size: 18px;">Why this matters</h3>
       <p style="color: var(--muted); font-size: 15px; max-width: 640px; margin: 0 auto;">
-        On Bitcoin today, Satoshi's coins are a black hole &mdash; over 5% of the total supply sitting untouched since 2009. On Bitcoin Infinity, that same wealth actively protects the network and funds its development. No coins are destroyed, no rules are broken. If the owner returns, they get everything back. If they don't, the network and its community benefit instead of no one.
+        See the <a href="tokenomics-and-governance.md#patoshi-floor-policy">Patoshi floor policy</a> for runtime payout mechanics and legacy lock handling.
       </p>
     </div>
   </section>
 
-  <!-- 21M supply cap -->
   <section>
-    <h2>Still only <span>21 million</span></h2>
-    <p class="subtitle">
-      Bitcoin's scarcity is sacred. Bitcoin Infinity keeps the exact same 21 million coin hard cap &mdash; no inflation, no exceptions.
-    </p>
-    <div class="two-col">
-      <div class="solution-card">
-        <h3>Same emission schedule</h3>
-        <ul>
-          <li>Block rewards halve every ~4 years, just like Bitcoin</li>
-          <li>Total supply caps at exactly 21,000,000 BTC</li>
-          <li>Rewards go to stakers instead of miners</li>
-          <li>Time-based halving &mdash; unaffected by variable block speed</li>
-          <li>Once the cap is hit, validators earn only transaction fees</li>
-        </ul>
-      </div>
-      <div class="solution-card">
-        <h3>Smarter emission</h3>
-        <ul>
-          <li>Halving is anchored to wall-clock time, not block count</li>
-          <li>Sub-second blocks don't cause over-emission</li>
-          <li>Per-epoch budgets adapt to actual network speed</li>
-          <li>Existing Bitcoin balances imported at genesis count toward the cap</li>
-          <li>Math is identical &mdash; just adapted for a faster engine</li>
-        </ul>
-      </div>
-    </div>
+    <h2>How <span>BIT supply</span> is calculated</h2>
+    <p class="subtitle">Genesis supply includes snapshot allocations, validator funding, and treasury funding. Epoch rewards use total supply, epoch duration, and the configured inflation rate. The published 21 million BIT target would require an additional consensus rule to enforce a lifetime cap. <a href="tokenomics-and-governance.md">Supply and reward calculation</a></p>
   </section>
 
-  <!-- Quantum resistance -->
   <section>
-    <h2><span>Quantum</span>-resistant by design</h2>
-    <p class="subtitle">
-      Bitcoin's cryptography won't last forever. Quantum computers will eventually break the math that protects every Bitcoin wallet. Bitcoin Infinity has a plan &mdash; Bitcoin doesn't.
-    </p>
+    <h2><span>Post-quantum</span> account authorization</h2>
+    <p class="subtitle">Protocol v90 introduces opt-in hybrid signing for eligible Bitcoin-address accounts. Once the network activates v90 and enrollment is finalized, covered transactions require both secp256k1 and ML-DSA-65 signatures. Bitcoin balances follow Bitcoin’s own spending rules. <a href="wallet-operations-guide.md#post-quantum-bitcoin-address-accounts">Account enrollment</a></p>
     <div class="features">
       <div class="feature">
-        <div class="icon">&#9762;</div>
-        <h3>The quantum threat is real</h3>
-        <p>Bitcoin uses secp256k1 elliptic curve cryptography. A sufficiently powerful quantum computer running Shor's algorithm can reverse it &mdash; recovering private keys from public keys. Every Bitcoin address that has ever spent a transaction is at risk. It's not a question of if, but when.</p>
+        <h3>Validator rotation</h3>
+        <p>Operators can rotate to hybrid Ed25519 and ML-DSA-65 validator keys after activation. Classical validator keys and the existing randomness beacon remain part of the migration plan. <a href="validator-operations-runbook.md#protocol-90-post-quantum-rotation">Validator runbook</a></p>
       </div>
       <div class="feature">
-        <div class="icon">&#128737;</div>
-        <h3>Optional quantum-safe keys today</h3>
-        <p>Bitcoin Infinity lets you register a quantum-resistant secondary key alongside your existing Bitcoin key. You don't have to use it now, but it's there when you need it. Supported algorithms include Dilithium, Falcon, and SPHINCS &mdash; all NIST-approved post-quantum standards.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128680;</div>
-        <h3>Emergency activation when the time comes</h3>
-        <p>When quantum computers become a real threat, validators can activate a "Quantum Bit" via supermajority vote. This triggers a 30-day grace period for everyone to migrate to quantum-safe keys. After the grace period, accounts without quantum protection are frozen until they upgrade.</p>
-      </div>
-      <div class="feature">
-        <div class="icon">&#128640;</div>
-        <h3>Bitcoin can't do this</h3>
-        <p>Bitcoin has no upgrade path for quantum resistance. Changing Bitcoin's signature scheme would require a hard fork that the network has never successfully executed for a change this fundamental. Bitcoin Infinity builds the migration path in from day one, so when the threat arrives, the solution is already deployed.</p>
+        <h3>Launch evidence</h3>
+        <p>The new-chain checklist records NO-GO pending release-specific signoff. A v90 rollout needs a rehearsal, activation decision, and operator evidence. <a href="mainnet-go-no-go-checklist.md">Release checklist</a></p>
       </div>
     </div>
   </section>
@@ -738,7 +473,7 @@
       </a>
       <a class="doc-link" href="blog-patoshi-balance-floor-explainer.md">
         <strong>Blog Draft - Patoshi Balance Floor</strong>
-        <span>Technical implementation boundaries and external policy dependencies.</span>
+        <span>Address preservation, owner authorization, and epoch sweeps.</span>
       </a>
       <a class="doc-link" href="architecture-overview.md">
         <strong>Architecture Overview</strong>
@@ -790,7 +525,7 @@
       </a>
       <a class="doc-link" href="launch-readiness-gates.md">
         <strong>Launch Readiness Gates</strong>
-        <span>Current launch blockers split into repository and external tracks.</span>
+        <span>Release checks, dated decisions, and external evidence requirements.</span>
       </a>
       <a class="doc-link" href="mainnet-go-no-go-checklist.md">
         <strong>Mainnet Go / No-Go Checklist</strong>
@@ -838,7 +573,7 @@
         <strong>Join Launch Updates Mailing List</strong>
         <span>Email <code>launch-updates@bitcoininfinity.io</code> with subject "Subscribe".</span>
       </a>
-      <a class="doc-link" href="https://github.com/infinitoshi/near-bit">
+      <a class="doc-link" href="https://github.com/jayzalowitz/bitcoin-infinity">
         <strong>Follow Development on GitHub</strong>
         <span>Track commits, release tags, CI checks, and launch artifacts.</span>
       </a>
@@ -853,10 +588,10 @@
   <div class="cta">
     <h2>Ready to explore?</h2>
     <p>Bitcoin Infinity is open source. Dive into the code, run a testnet, or build something new.</p>
-    <a href="https://github.com/infinitoshi/near-bit" class="btn btn-primary">
+    <a href="https://github.com/jayzalowitz/bitcoin-infinity" class="btn btn-primary">
       View on GitHub
     </a>
-    <a href="https://github.com/infinitoshi/near-bit/pull/12" class="btn btn-secondary">
+    <a href="https://github.com/jayzalowitz/bitcoin-infinity/pull/16" class="btn btn-secondary">
       Read the PR
     </a>
   </div>

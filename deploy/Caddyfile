@@ -1,0 +1,12 @@
+{
+	auto_https disable_redirects
+}
+
+# Set BTC_RPC_HOST to the DNS name that clients use.
+{$BTC_RPC_HOST} {
+	tls {
+		protocols tls1.3 tls1.3
+		curves x25519mlkem768
+	}
+	reverse_proxy 127.0.0.1:8332
+}

@@ -13,7 +13,7 @@ This post summarizes the implemented pipeline and the verification controls arou
 
 ## Input Model
 
-The genesis pipeline consumes Bitcoin UTXO snapshot data and converts balances into account records.
+The genesis pipeline consumes Bitcoin UTXO snapshot data and converts BTC-denominated snapshot amounts into BIT account records on Bitcoin Infinity. The Patoshi genesis fix uses an optional CSV of heuristic address labels to tag matching accounts while preserving each original address and snapshot amount. See the [Patoshi floor explainer](blog-patoshi-balance-floor-explainer.md).
 
 At launch-readiness level, three checks are required:
 
@@ -38,7 +38,7 @@ Determinism is tested by running generation twice with identical inputs and comp
 Reference command:
 
 ```bash
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 ```
 
 This script also validates internal supply reconciliation for each generated file.

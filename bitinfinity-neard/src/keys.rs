@@ -8,8 +8,9 @@
 //! }
 
 use ed25519_dalek::SigningKey;
-use rand::rngs::OsRng;
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 /// nearcore-compatible key file format
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,9 +20,15 @@ pub struct KeyFile {
     pub secret_key: String,
 }
 
+fn generate_signing_key() -> SigningKey {
+    let mut seed = Zeroizing::new([0; 32]);
+    OsRng.fill_bytes(&mut *seed);
+    SigningKey::from_bytes(&seed)
+}
+
 /// Generate a new ed25519 key file for the given account ID.
 pub fn generate_key_file(account_id: &str) -> KeyFile {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = generate_signing_key();
     let verifying_key = signing_key.verifying_key();
 
     let public_key = format!(
@@ -37,6 +44,25 @@ pub fn generate_key_file(account_id: &str) -> KeyFile {
         account_id: account_id.to_string(),
         public_key,
         secret_key,
+    }
+}
+
+pub fn generate_hybrid_validator_key_file(account_id: &str) -> KeyFile {
+    let ed25519 = generate_signing_key();
+    let mut seed = Zeroizing::new([0; bitinfinity_pq::SEED_LEN]);
+    OsRng.fill_bytes(&mut *seed);
+    let ml_dsa = bitinfinity_pq::SigningKey::from_seed(&seed);
+    let key_type = bitinfinity_pq::VALIDATOR_KEY_TYPE;
+    let ed_secret = Zeroizing::new(hex::encode(ed25519.to_keypair_bytes()));
+    let pq_secret = Zeroizing::new(hex::encode(&seed[..]));
+    KeyFile {
+        account_id: account_id.to_owned(),
+        public_key: format!(
+            "{key_type}:{}{}",
+            hex::encode(ed25519.verifying_key().as_bytes()),
+            hex::encode(ml_dsa.public_key())
+        ),
+        secret_key: format!("{key_type}:{}{}", ed_secret.as_str(), pq_secret.as_str()),
     }
 }
 

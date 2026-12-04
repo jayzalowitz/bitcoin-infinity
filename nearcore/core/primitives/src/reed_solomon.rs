@@ -12,7 +12,7 @@ use tracing::span::EnteredSpan;
 pub type ReedSolomonPart = Option<Box<[u8]>>;
 
 pub const REED_SOLOMON_MAX_PARTS: usize = reed_solomon_erasure::galois_8::Field::ORDER;
-const MAX_ENCODED_LENGTH: usize = 512usize.checked_mul(bytesize::MIB as usize).unwrap();
+const MAX_ENCODED_LENGTH: usize = 512usize.strict_mul(bytesize::MIB as usize);
 
 // Encode function takes a serializable object and returns a tuple of parts and length of encoded data
 pub fn reed_solomon_encode<T: BorshSerialize>(
@@ -74,7 +74,7 @@ pub fn reed_solomon_decode<T: BorshDeserialize>(
 }
 
 pub fn reed_solomon_part_length(encoded_length: usize, data_parts: usize) -> usize {
-    (encoded_length + data_parts - 1) / data_parts
+    encoded_length.div_ceil(data_parts)
 }
 
 pub fn reed_solomon_num_data_parts(total_parts: usize, ratio_data_parts: f64) -> usize {
@@ -268,9 +268,34 @@ impl<T: ReedSolomonEncoderDeserialize> ReedSolomonPartsTracker<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use assert_matches::assert_matches;
 
-    use super::*;
+    #[test]
+    fn published_parity_and_reconstruction_are_compatible() {
+        let rs = ReedSolomon::new(3, 2).unwrap();
+        let data = [0_u8, 1, 2, 3, 4, 5, 6, 7, 8];
+        // The unpatched 6.0.0 release produces these shards for this Borsh array.
+        let expected = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [5, 2, 15], [12, 61, 6]];
+        let (parts, encoded_length) = reed_solomon_encode(&rs, &data);
+        assert_eq!(encoded_length, data.len());
+        assert_eq!(parts.len(), expected.len());
+        for (part, shard) in parts.iter().zip(expected) {
+            assert_eq!(part.as_deref(), Some(shard.as_slice()));
+        }
+
+        // Each repeated loss pattern also exercises the cached decoding matrix.
+        for missing in [[0, 1], [0, 1], [2, 4], [2, 4], [3, 4]] {
+            let mut surviving = parts.clone();
+            for index in missing {
+                surviving[index] = None;
+            }
+            assert_eq!(
+                reed_solomon_decode::<[u8; 9]>(&rs, &mut surviving, encoded_length).unwrap(),
+                data
+            );
+        }
+    }
 
     #[test]
     fn reed_solomon_decode_returns_error_with_large_encoded_length() {

@@ -87,7 +87,7 @@ impl TrieStoreAdapter {
     }
 
     #[cfg(test)]
-    pub fn iter_raw_bytes(&self) -> crate::db::DBIterator {
+    pub fn iter_raw_bytes(&self) -> crate::db::DBIterator<'_> {
         self.store.iter_raw_bytes(DBCol::State)
     }
 }
@@ -223,7 +223,7 @@ pub fn get_shard_uid_mapping(store: &Store, child_shard_uid: ShardUId) -> ShardU
 }
 
 /// Get the `ShardUId` mapping for child_shard_uid. If the mapping does not exist, return None.
-fn maybe_get_shard_uid_mapping(store: &Store, child_shard_uid: ShardUId) -> Option<ShardUId> {
+pub fn maybe_get_shard_uid_mapping(store: &Store, child_shard_uid: ShardUId) -> Option<ShardUId> {
     store
         .caching_get_ser::<ShardUId>(DBCol::StateShardUIdMapping, &child_shard_uid.to_bytes())
         .map(|v| *v)
@@ -240,14 +240,13 @@ fn get_key_from_shard_uid_and_hash(shard_uid: ShardUId, hash: &CryptoHash) -> [u
 
 #[cfg(test)]
 mod tests {
+    use crate::adapter::StoreAdapter;
+    use crate::db::metadata::{DB_VERSION, DbKind};
+    use crate::test_utils::{create_test_node_storage_with_cold, create_test_store};
     use assert_matches::assert_matches;
     use near_primitives::errors::{MissingTrieValue, StorageError};
     use near_primitives::hash::CryptoHash;
     use near_primitives::shard_layout::ShardUId;
-
-    use crate::adapter::StoreAdapter;
-    use crate::db::metadata::{DB_VERSION, DbKind};
-    use crate::test_utils::{create_test_node_storage_with_cold, create_test_store};
 
     const ONE: std::num::NonZeroU32 = match std::num::NonZeroU32::new(1) {
         Some(num) => num,

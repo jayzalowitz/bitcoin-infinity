@@ -49,6 +49,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zstd.workspace = true
 
 near-async.workspace = true
 near-chain-configs = { workspace = true, features = ["metrics"] }
@@ -62,6 +63,9 @@ near-primitives.workspace = true
 near-schema-checker-lib.workspace = true
 near-time.workspace = true
 near-vm-runner.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rocksdb = { workspace = true, features = ["bindgen-runtime"] }
 
 [dev-dependencies]
 assert_matches.workspace = true

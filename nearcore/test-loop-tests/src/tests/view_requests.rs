@@ -1,6 +1,7 @@
+use crate::setup::builder::TestLoopBuilder;
+use crate::utils::transactions::get_shared_block_hash;
 use near_async::messaging::Handler;
 use near_async::time::Duration;
-use near_chain_configs::test_genesis::ValidatorsSpec;
 use near_client::GetStateChanges;
 use near_crypto::{KeyType, SecretKey};
 use near_o11y::testonly::init_test_logger;
@@ -11,34 +12,18 @@ use near_primitives::types::{AccountId, AccountWithPublicKey, Balance, NonceInde
 use near_primitives::views::{StateChangeValueView, StateChangesRequestView};
 use near_primitives_core::account::AccessKey;
 
-use crate::setup::builder::TestLoopBuilder;
-use crate::utils::account::validators_spec_clients_with_rpc;
-use crate::utils::node::TestLoopNode;
-use crate::utils::transactions::get_shared_block_hash;
-
 #[test]
-#[cfg_attr(not(feature = "nightly"), ignore)]
 fn test_access_key_changes_includes_gas_key_nonces() {
     init_test_logger();
 
     let epoch_length = 10;
-    let accounts: Vec<AccountId> = (0..3).map(|i| format!("account{i}").parse().unwrap()).collect();
-    let validators: Vec<&str> = accounts.iter().take(2).map(|a| a.as_str()).collect();
-    let submitter = accounts[2].clone();
-    let validators_spec = ValidatorsSpec::desired_roles(&validators, &[]);
-    let clients = validators_spec_clients_with_rpc(&validators_spec);
-    let genesis = TestLoopBuilder::new_genesis_builder()
-        .epoch_length(epoch_length)
-        .validators_spec(validators_spec)
-        .add_user_accounts_simple(&accounts, Balance::from_near(1_000_000))
-        .build();
+    let submitter: AccountId = "account2".parse().unwrap();
     let mut env = TestLoopBuilder::new()
-        .genesis(genesis)
-        .epoch_config_store_from_genesis()
-        .clients(clients)
-        .build()
-        .warmup();
-    let rpc_node = TestLoopNode::rpc(&env.node_datas);
+        .validators(2, 0)
+        .enable_rpc()
+        .epoch_length(epoch_length)
+        .add_user_account(&submitter, Balance::from_near(1_000_000))
+        .build();
 
     let block_hash = get_shared_block_hash(&env.node_datas, &env.test_loop.data);
     // TODO(spice): Replace with get_next_nonce once it works with spice.
@@ -59,12 +44,12 @@ fn test_access_key_changes_includes_gas_key_nonces() {
         }))],
         block_hash,
     );
-    let outcome = rpc_node.execute_tx(&mut env.test_loop, tx, Duration::seconds(5)).unwrap();
+    let outcome = env.rpc_runner().execute_tx(tx, Duration::seconds(5)).unwrap();
     let tx_block_hash = outcome.transaction_outcome.block_hash;
-    let tx_block_header =
-        rpc_node.client(&env.test_loop.data).chain.get_block_header(&tx_block_hash).unwrap();
-    rpc_node.run_until_block_executed(&mut env.test_loop, &tx_block_header, Duration::seconds(10));
-    let view_client = rpc_node.view_client_actor(&mut env.test_loop.data);
+    let tx_block_header = env.rpc_node().client().chain.get_block_header(&tx_block_hash).unwrap();
+    env.rpc_runner().run_until_block_executed(&tx_block_header, Duration::seconds(10));
+    let mut rpc = env.rpc_node_mut();
+    let view_client = rpc.view_client_actor();
 
     // Test AllAccessKey changes request
     let state_changes = view_client
@@ -109,6 +94,4 @@ fn test_access_key_changes_includes_gas_key_nonces() {
         .count();
     assert_eq!(access_key_updates, 1); // Only for the new gas key.
     assert_eq!(gas_key_nonce_updates, num_nonces as usize);
-
-    env.shutdown_and_drain_remaining_events(Duration::seconds(20));
 }

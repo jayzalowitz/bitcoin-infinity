@@ -1,11 +1,7 @@
-use std::collections::HashSet;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use near_async::time::Duration;
 use near_chain::types::{
-    PrepareTransactionsBlockContext, PrepareTransactionsLimit, PreparedTransactions, RuntimeAdapter,
+    PendingTxCheckResult, PrepareTransactionsBlockContext, PrepareTransactionsLimit,
+    PreparedTransactions, RuntimeAdapter,
 };
 use near_chunks::client::ShardedTransactionPool;
 use near_client_primitives::types::Error;
@@ -16,6 +12,10 @@ use near_primitives::types::ShardId;
 use near_store::adapter::StoreAdapter;
 use near_store::{ShardUId, TrieUpdate};
 use parking_lot::Mutex;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// Inputs required to create a `PrepareTransactionsJob`.
 pub struct PrepareTransactionsJobInputs {
@@ -25,6 +25,7 @@ pub struct PrepareTransactionsJobInputs {
     pub prev_block_context: PrepareTransactionsBlockContext,
     pub tx_pool: Arc<Mutex<ShardedTransactionPool>>,
     pub tx_validity_period_check: Box<dyn Fn(&SignedTransaction) -> bool + Send + 'static>,
+    pub validate_tx_ttl: Box<dyn Fn(&SignedTransaction) -> bool + Send + 'static>,
     pub prev_chunk_tx_hashes: HashSet<CryptoHash>,
     pub time_limit: Option<Duration>,
 }
@@ -51,12 +52,16 @@ impl PrepareTransactionsJobInputs {
             prev_block_context,
             tx_pool,
             tx_validity_period_check: Box::new(|_| true),
+            validate_tx_ttl: Box::new(|_| true),
             prev_chunk_tx_hashes: HashSet::new(),
             time_limit: None,
         }
     }
 }
 
+// Lint: `PrepareTransactionsJobInputs` is 1280 bytes
+// while `PreparedTransactions` is only 48 bytes.
+#[allow(clippy::large_enum_variant)]
 enum PrepareTransactionsJobState {
     /// Job created, but not running yet
     NotStarted(PrepareTransactionsJobInputs),
@@ -135,7 +140,9 @@ impl PrepareTransactionsJob {
             inputs.prev_block_context,
             &mut iter,
             &inputs.tx_validity_period_check,
+            &inputs.validate_tx_ttl,
             inputs.prev_chunk_tx_hashes,
+            &mut PendingTxCheckResult::always_admit(),
             inputs.time_limit,
             Some((&self).cancel.clone()),
         );
@@ -249,8 +256,10 @@ impl PrepareTransactionsManager {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
+    use crate::prepare_transactions::{
+        PrepareTransactionsJob, PrepareTransactionsJobInputs, PrepareTransactionsJobKey,
+        PrepareTransactionsJobState, PrepareTransactionsManager,
+    };
     use near_chain::runtime::NightshadeRuntime;
     use near_chain::types::{PrepareTransactionsBlockContext, PrepareTransactionsLimit};
     use near_chain_configs::test_genesis::TestGenesisBuilder;
@@ -267,11 +276,7 @@ mod tests {
     use near_store::test_utils::{TestTriesBuilder, create_test_store};
     use near_store::{ShardUId, TrieUpdate, get_genesis_state_roots};
     use parking_lot::Mutex;
-
-    use crate::prepare_transactions::{
-        PrepareTransactionsJob, PrepareTransactionsJobInputs, PrepareTransactionsJobKey,
-        PrepareTransactionsJobState, PrepareTransactionsManager,
-    };
+    use std::sync::Arc;
 
     fn insert_tx(
         pool: &mut ShardedTransactionPool,

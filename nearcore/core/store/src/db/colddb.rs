@@ -2,6 +2,7 @@ use crate::db::refcount::set_refcount;
 use crate::db::{DBIterator, DBOp, DBSlice, DBTransaction, Database};
 use crate::{DBCol, Store};
 use near_o11y::log_assert_fail;
+use std::path::PathBuf;
 
 /// A database which provides access to the cold storage.
 ///
@@ -113,6 +114,16 @@ impl Database for ColdDB {
     ) -> anyhow::Result<()> {
         self.cold.create_checkpoint(path, columns_to_keep)
     }
+
+    fn ingest_external_sst_files(
+        &self,
+        col: DBCol,
+        paths: &[PathBuf],
+        move_files: bool,
+    ) -> anyhow::Result<()> {
+        Self::assert_is_in_colddb(col);
+        self.cold.ingest_external_sst_files(col, paths, move_files)
+    }
 }
 
 /// Adjust database operation to be performed on cold storage.
@@ -165,9 +176,8 @@ fn adjust_op(op: &mut DBOp) -> bool {
 
 #[cfg(test)]
 mod test {
-    use near_primitives::hash::CryptoHash;
-
     use super::*;
+    use near_primitives::hash::CryptoHash;
 
     const HEIGHT_LE: &[u8] = &42u64.to_le_bytes();
     const SHARD: &[u8] = "ShardUId".as_bytes();

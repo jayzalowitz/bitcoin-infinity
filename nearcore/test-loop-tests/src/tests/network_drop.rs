@@ -1,13 +1,11 @@
-use std::sync::Arc;
-
+use crate::setup::builder::TestLoopBuilder;
+use crate::setup::peer_manager_actor::HandlerResult;
 use near_async::time::Duration;
+use near_network::types::NetworkResponses;
 use near_o11y::testonly::init_test_logger;
 use parking_lot::RwLock;
 use rand::{Rng, SeedableRng};
-
-use crate::setup::builder::TestLoopBuilder;
-use crate::utils::account::{create_validators_spec, validators_spec_clients};
-use crate::utils::node::TestLoopNode;
+use std::sync::Arc;
 
 const TARGET_HEIGHT: u64 = 20;
 const DROP_RATIO_NUMERATOR: u32 = 1;
@@ -21,15 +19,7 @@ fn network_drop_random_messages() {
     let rng: rand::rngs::StdRng = rand::rngs::StdRng::seed_from_u64(42);
     let rng = Arc::new(RwLock::new(rng));
 
-    let validators_spec = create_validators_spec(3, 0);
-    let clients = validators_spec_clients(&validators_spec);
-    let genesis = TestLoopBuilder::new_genesis_builder().validators_spec(validators_spec).build();
-    let mut env = TestLoopBuilder::new()
-        .genesis(genesis)
-        .epoch_config_store_from_genesis()
-        .clients(clients)
-        .build()
-        .warmup();
+    let mut env = TestLoopBuilder::new().validators(3, 0).build();
 
     // Configure the PeerActors to drop some events. This is actually a bit
     // unrealistic on the network level because we use a reliable transport
@@ -42,21 +32,14 @@ fn network_drop_random_messages() {
         peer_actor.register_override_handler(Box::new(move |request| {
             let mut rng = rng.write();
             if rng.gen_ratio(DROP_RATIO_NUMERATOR, DROP_RATIO_DENOMINATOR) {
-                return None;
+                return HandlerResult::Handled(NetworkResponses::NoResponse);
             }
-            Some(request)
+            HandlerResult::Unhandled(request)
         }));
     }
 
-    let node = TestLoopNode::from(&env.node_datas[0]);
-
     // We need to allow more than the default timeout calculated by
     // run_until_head_height because dropped messages slow things down.
-    node.run_until_head_height_with_timeout(
-        &mut env.test_loop,
-        TARGET_HEIGHT,
-        Duration::seconds(TIMEOUT_SECONDS),
-    );
-
-    env.shutdown_and_drain_remaining_events(Duration::seconds(10));
+    env.node_runner(0)
+        .run_until_head_height_with_timeout(TARGET_HEIGHT, Duration::seconds(TIMEOUT_SECONDS));
 }

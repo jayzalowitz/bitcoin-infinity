@@ -1,5 +1,4 @@
-use std::str::FromStr;
-
+use crate::resharding::event_type::{ReshardingEventType, ReshardingSplitShardParams};
 use near_chain_configs::GenesisConfig;
 use near_primitives::chains::MAINNET;
 use near_primitives::epoch_manager::EpochConfigStore;
@@ -14,8 +13,7 @@ use near_store::flat::{BlockInfo, FlatStorageManager};
 use near_store::trie::ops::resharding::RetainMode;
 use near_store::{DBCol, ShardTries, StateSnapshotConfig, Store, StoreConfig, TrieConfig};
 use near_vm_runner::logic::ProtocolVersion;
-
-use crate::resharding::event_type::{ReshardingEventType, ReshardingSplitShardParams};
+use std::str::FromStr;
 
 /// Hashes of the blocks where resharding happened on mainnet.
 /// These are from resharding at protocol versions 75, 76, and 78 respectively.
@@ -68,7 +66,12 @@ pub fn migrate_46_to_47(
         tracing::info!(target: "migrations", ?resharding_block_hash, "processing resharding block");
 
         let resharding_block_hash = CryptoHash::from_str(resharding_block_hash).unwrap();
-        let shard_layout = &epoch_config_store.get_config(protocol_version).static_shard_layout();
+        let shard_layout = &epoch_config_store
+            .get_config(protocol_version)
+            .static_shard_layout()
+            .ok_or_else(|| {
+            anyhow::anyhow!("static shard layout expected for protocol version {protocol_version}")
+        })?;
         let resharding_block = hot_store.chain_store().get_block_header(&resharding_block_hash)?;
         let resharding_block_info = BlockInfo {
             hash: resharding_block_hash,

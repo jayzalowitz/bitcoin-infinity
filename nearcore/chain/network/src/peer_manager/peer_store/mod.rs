@@ -11,8 +11,8 @@ use crate::blacklist;
 use crate::network_protocol::PeerInfo;
 use crate::types::{KnownPeerState, KnownPeerStatus, ReasonForBan};
 use anyhow::bail;
-use im::hashmap::Entry;
-use im::{HashMap, HashSet};
+use imbl::hashmap::Entry;
+use imbl::{HashMap, HashSet};
 use lru::LruCache;
 use near_async::time;
 use near_primitives::network::PeerId;
@@ -161,10 +161,10 @@ impl Inner {
     /// Deletes peers from the internal cache
     fn delete_peers(&mut self, peer_ids: &[PeerId]) {
         for peer_id in peer_ids {
-            if let Some(peer_state) = self.peer_states.pop(peer_id) {
-                if let Some(addr) = peer_state.peer_info.addr {
-                    self.addr_peers.remove(&addr);
-                }
+            if let Some(peer_state) = self.peer_states.pop(peer_id)
+                && let Some(addr) = peer_state.peer_info.addr
+            {
+                self.addr_peers.remove(&addr);
             }
         }
     }
@@ -197,10 +197,10 @@ impl Inner {
         }
 
         // If this peer already has an address, remove that pair from the index.
-        if let Some(peer_state) = self.peer_states.get_mut(&peer_info.id) {
-            if let Some(cur_addr) = peer_state.peer_info.addr.take() {
-                self.addr_peers.remove(&cur_addr);
-            }
+        if let Some(peer_state) = self.peer_states.get_mut(&peer_info.id)
+            && let Some(cur_addr) = peer_state.peer_info.addr.take()
+        {
+            self.addr_peers.remove(&cur_addr);
         }
 
         // Add new address
@@ -393,22 +393,27 @@ impl PeerStore {
         clock: &time::Clock,
         peer_id: &PeerId,
         result: Result<(), anyhow::Error>,
-    ) -> anyhow::Result<()> {
+    ) {
         let mut inner = self.0.lock();
-
-        if let Some(peer_state) = inner.peer_states.get_mut(peer_id) {
+        let Some(peer_state) = inner.peer_states.get_mut(peer_id) else {
+            // The peer can be removed from the store (e.g., expired by remove_expired)
+            // while the outbound connection attempt is in flight. If the connection
+            // failed, this is benign - just drop it. If it succeeded, something
+            // unexpected happened.
             if result.is_err() {
-                // Marks the peer status as Unknown (as we failed to connect to it).
-                peer_state.status = KnownPeerStatus::Unknown;
+                tracing::debug!(target: "network", %peer_id, "peer expired from store during failed connection attempt");
+            } else {
+                tracing::error!(target: "network", %peer_id, "failed to store connection attempt");
             }
-            peer_state.last_outbound_attempt =
-                Some((clock.now_utc(), result.map_err(|err| err.to_string())));
-            peer_state.last_seen = clock.now_utc();
-        } else {
-            bail!("Peer {} is missing in the peer store", peer_id);
+            return;
+        };
+        if result.is_err() {
+            // Marks the peer status as Unknown (as we failed to connect to it).
+            peer_state.status = KnownPeerStatus::Unknown;
         }
-
-        Ok(())
+        peer_state.last_outbound_attempt =
+            Some((clock.now_utc(), result.map_err(|err| err.to_string())));
+        peer_state.last_seen = clock.now_utc();
     }
 
     pub fn peer_ban(

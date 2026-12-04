@@ -12,9 +12,12 @@ publish = true
 workspace = true
 
 [dependencies]
+bitinfinity-pq = { path = "../../../bitinfinity-pq" }
+aws-lc-rs.workspace = true
 blake2.workspace = true
 borsh.workspace = true
 bs58.workspace = true
+sha3.workspace = true
 curve25519-dalek = { workspace = true, features = [
     "precomputed-tables",
     "alloc",
@@ -32,6 +35,7 @@ serde_json.workspace = true
 stdx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
+zeroize = "1"
 near-config-utils.workspace = true
 near-schema-checker-lib.workspace = true
 rand = { workspace = true, optional = true }
@@ -39,14 +43,26 @@ schemars = {workspace = true, optional = true }
 
 [dev-dependencies]
 bolero.workspace = true
+criterion.workspace = true
 hex-literal.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-curve25519-dalek = { workspace = true, features = ["rand_core"] }
+
+[[bench]]
+name = "signatures"
+harness = false
+
+[[bench]]
+name = "verify_distribution"
+harness = false
+
+[[bench]]
+name = "ml_dsa_worst_case"
+harness = false
 
 [features]
 default = ["rand"]
-rand = ["secp256k1/rand", "rand/getrandom", "ed25519-dalek/rand_core"]
+rand = ["secp256k1/rand", "rand/getrandom"]
 rand-std = ["secp256k1/rand-std"]
 protocol_schema = [
     "near-schema-checker-lib/protocol_schema",

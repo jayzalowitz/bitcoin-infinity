@@ -53,7 +53,7 @@ Covers:
 
 ### Policy protection
 
-- hard-cap and floor-oriented constraints for supply-sensitive balances
+- genesis allocation reconciliation against the declared supply
 - explicit runtime-level restrictions around Patoshi floor behavior
 
 ## Assurance Pipeline

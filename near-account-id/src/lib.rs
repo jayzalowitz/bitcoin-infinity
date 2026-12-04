@@ -1,41 +1,69 @@
 #![allow(
-    clippy::doc_lazy_continuation,
     clippy::len_without_is_empty,
     clippy::needless_lifetimes,
     clippy::sliced_string_as_bytes,
     clippy::unnecessary_map_or
 )]
 
-//! NEAR Account ID with Bitcoin address support (Bitcoin Infinity fork).
+//! This crate provides a type for representing a syntactically valid, unique account identifier on the [NEAR](https://near.org) network.
 //!
-//! This is a fork of `near-account-id` v2.0.0 that adds Bitcoin address detection.
-//! Canonical Bitcoin addresses (Base58Check + Bech32/Bech32m) are accepted as
-//! account IDs, and this fork adds `AccountType::BtcImplicitAccount` to identify them.
+//! Bitcoin Infinity extends near-account-id 3.1.0 with canonical Bitcoin account IDs and
+//! compatibility for historical lowercase address aliases. The original encoded address is
+//! preserved in JSON and Borsh.
 //!
-//! ## Account ID Rules (same as upstream)
+//! ## Named Account ID Rules
 //!
 //! - Minimum length is `2`
 //! - Maximum length is `64`
-//! - Lowercase alphanumeric with `-`, `_`, `.` separators
-//! - No leading/trailing/consecutive separators
+//! - An **Account ID** consists of **Account ID parts** separated by `.`, example:
+//!   - `root` ✔
+//!   - `alice.near` ✔
+//!   - `app.stage.testnet` ✔
+//! - Must not start or end with separators (`_`, `-` or `.`):
+//!   - `_alice.` ✗
+//!   - `.bob.near-` ✗
+//! - Each part of the **Account ID** consists of lowercase alphanumeric symbols separated either by `_` or `-`, example:
+//!   - `ƒelicia.near` ✗ (`ƒ` is not `f`)
+//!   - `1_4m_n0t-al1c3.near` ✔
+//! - Separators are not permitted to immediately follow each other, example:
+//!   - `alice..near` ✗
+//!   - `not-_alice.near` ✗
+//! - An **Account ID** that is 64 characters long and consists of lowercase hex characters is a specific **implicit account ID**
 //!
-//! ## Bitcoin Address Support
+//! Learn more here: <https://docs.near.org/docs/concepts/account#account-id-rules>
 //!
-//! Bitcoin addresses are detected via strict parser validation:
-//! - Base58Check P2PKH/P2SH (canonical casing preserved)
-//! - Bech32/Bech32m SegWit/Taproot
-//! A legacy lowercased Base58 compatibility path is retained for older snapshots.
+//! Also see [Error kind precedence](AccountId#error-kind-precedence).
+//!
+//! ## Usage
+//!
+//! ```
+//! use near_account_id::{AccountIdRef, AccountId};
+//!
+//! const ALICE: &AccountIdRef = AccountIdRef::new_or_panic("alice.near");
+//!
+//! let alice: AccountId = "alice.near".parse().unwrap();
+//!
+//! assert!("ƒelicia.near".parse::<AccountId>().is_err()); // (ƒ is not f)
+//! ```
 
 mod errors;
 
 mod account_id;
 mod account_id_ref;
+#[cfg(feature = "arbitrary")]
+pub mod arbitrary;
 #[cfg(feature = "borsh")]
 mod borsh;
+mod into_account_id;
 #[cfg(feature = "serde")]
 mod serde;
+#[cfg(test)]
+mod test_data;
+mod universal_account_id;
 mod validation;
 
 pub use account_id::AccountId;
 pub use account_id_ref::{AccountIdRef, AccountType};
 pub use errors::{ParseAccountError, ParseErrorKind};
+pub use into_account_id::TryIntoAccountId;
+pub use universal_account_id::{ParseUniversalAccountIdError, UniversalAccountId};

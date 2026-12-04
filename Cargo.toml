@@ -4,6 +4,7 @@ members = [
     "bitinfinity-btcrpc",
     "bitinfinity-token",
     "bitinfinity-neard",
+    "bitinfinity-pq",
 ]
 
 exclude = [
