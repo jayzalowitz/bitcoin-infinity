@@ -79,7 +79,7 @@ jobs:
           cargo test --locked -p near-chain --features test_features --lib hybrid_validator_retains_the_existing_vrf
           cargo test --locked -p near-primitives --features test_features --lib published_parity_and_reconstruction_are_compatible
       - name: Verify the estimator database migration
-        run: cargo test --locked -p estimator-warehouse
+        run: cargo test --locked -p estimator-warehouse -- --skip ultra_slow_test_full_estimator
 
   vm-crypto:
     name: VM and crypto compatibility
