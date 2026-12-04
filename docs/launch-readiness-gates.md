@@ -2,7 +2,7 @@
 
 Last updated: March 16, 2026.
 
-This document tracks launch-readiness progress for items in [issue #11](https://github.com/infinitoshi/near-bit/issues/11), with a strict split between:
+This document tracks launch-readiness progress for items in [issue #11](https://github.com/jayzalowitz/bitcoin-infinity/issues/11), with a strict split between:
 
 - repository-verifiable gates (provable from source + local commands)
 - external gates (audit/legal/infra/community items that require out-of-repo execution)

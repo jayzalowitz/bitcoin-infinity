@@ -475,6 +475,23 @@ impl Runtime {
             result.result = Err(e);
             return Ok(result);
         }
+        // A contract can spend its account balance through promises without an account key.
+        // Keep enrolled accounts contract-free, including when older receipts are still queued.
+        if account.as_ref().is_some_and(|account| account.bitcoin_pq_key().is_some())
+            && matches!(
+                action,
+                Action::DeployContract(_)
+                    | Action::UseGlobalContract(_)
+                    | Action::DeterministicStateInit(_)
+            )
+        {
+            result.result = Err(ActionErrorKind::ActorNoPermission {
+                account_id: account_id.clone(),
+                actor_id: actor_id.clone(),
+            }
+            .into());
+            return Ok(result);
+        }
         // Permission validation
         if let Err(e) = check_actor_permissions(action, account, actor_id, account_id) {
             result.result = Err(e);
@@ -2251,6 +2268,21 @@ impl Runtime {
                 },
                 None => unreachable!("access keys should've been prefetched"),
             };
+            let pq_account =
+                match bitcoin_tx::verify_pq_authorization(account, &access_key, &tx.transaction) {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
+                        let outcome = ExecutionOutcomeWithId::failed(tx, error);
+                        Self::register_outcome(
+                            processing_state.protocol_version,
+                            &mut processing_state.outcomes,
+                            outcome,
+                        );
+                        continue;
+                    }
+                };
+            let account_for_charging = pq_account.as_ref().unwrap_or(account);
             // Verify and charge based on transaction type (gas key vs regular access key)
             let verdict = if let Some(nonce_index) = tx.transaction.nonce().nonce_index() {
                 // Gas key transaction - load nonce from prefetched cache
@@ -2281,7 +2313,7 @@ impl Runtime {
                 };
                 verify_and_charge_gas_key_tx_ephemeral(
                     &processing_state.apply_state.config,
-                    account,
+                    account_for_charging,
                     &access_key,
                     current_nonce,
                     &tx.transaction,
@@ -2292,7 +2324,7 @@ impl Runtime {
                 // Regular access key transaction
                 verify_and_charge_tx_ephemeral(
                     &processing_state.apply_state.config,
-                    account,
+                    account_for_charging,
                     &mut access_key,
                     &tx.transaction,
                     &cost,
@@ -2353,7 +2385,7 @@ impl Runtime {
                         if let Err(error) = bitcoin_tx::validate_locked_patoshi_transaction(
                             signer_id,
                             tx.transaction.receiver_id(),
-                            tx.transaction.actions(),
+                            if pq_account.is_some() { &[] } else { tx.transaction.actions() },
                             post_tx_total_balance,
                             processing_state.apply_state.epoch_height,
                             processing_state.protocol_version,
@@ -2476,6 +2508,9 @@ impl Runtime {
             processing_state.total.add(outcome.outcome.gas_burnt.as_gas(), compute)?;
             processing_state.outcomes.push(outcome);
 
+            if let Some(updated) = pq_account {
+                *account = updated;
+            }
             result.apply(account, &mut access_key);
             set_account(&mut processing_state.state_update, signer_id.clone(), account);
             // Update gas key nonce if applicable

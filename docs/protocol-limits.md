@@ -1,18 +1,10 @@
 # Protocol Limits and Parameters
 
-Bitcoin Infinity runs a PoS execution runtime (protocol version 84). All execution limits, gas parameters, and contract constraints are documented below.
+These tables describe the checked-in protocol 84 testnet fixture and the referenced runtime configuration. Fresh genesis files with funded Patoshi locks start at v85. Post-quantum features require v86 activation.
 
-## Throughput and Scaling
+## Throughput and scaling
 
-The underlying runtime has been benchmarked at 1,000,000+ TPS using stateless validation across 70 shards (~14,800 TPS per shard). Three independent runs sustained 1M TPS for approximately one hour each, with peaks of 1,029,497 / 1,037,334 / 1,037,495 TPS on Google Cloud C4D hardware at ~$900/month total.
-
-Key caveats:
-- The 1M TPS benchmark used native token transfers only (no smart contract execution).
-- Bitcoin Infinity testnet currently operates 1 shard.
-- Per-shard throughput for simple transfers: ~14,800 TPS.
-- Bitcoin Infinity measured single-shard throughput is documented separately in [benchmark-methodology.md](benchmark-methodology.md).
-
-Throughput scales approximately linearly with shard count under the sharding protocol. The protocol supports dynamic resharding to add shards as demand grows.
+The recorded March 5 benchmark used one shard and a local transaction generator. The results measure inclusion rates for that workload. Public network finality and multi-shard throughput require measurements with those configurations. [Benchmark methodology](benchmark-methodology.md)
 
 ## Genesis and Consensus
 

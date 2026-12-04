@@ -12,6 +12,7 @@ publish = true
 workspace = true
 
 [dependencies]
+bitinfinity-pq = { path = "../../../bitinfinity-pq" }
 arbitrary.workspace = true
 base64.workspace = true
 bitvec.workspace = true

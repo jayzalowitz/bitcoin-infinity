@@ -7,12 +7,13 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use near_crypto::{ED25519PublicKey, PublicKey, Secp256K1PublicKey, Secp256K1Signature, Signature};
-use near_primitives::account::{AccessKey, Account};
+use near_primitives::account::{AccessKey, AccessKeyPermission, Account};
 use near_primitives::errors::{
     ActionErrorKind, ActionsValidationError, FunctionCallError, InvalidTxError, RuntimeError,
 };
+use near_primitives::hash::hash;
 use near_primitives::transaction::{
-    Action, FunctionCallAction, SignedTransaction, StakeAction, Transaction,
+    Action, BitcoinAuthorization, FunctionCallAction, SignedTransaction, StakeAction, Transaction,
 };
 use near_primitives::trie_key::TrieKey;
 use near_primitives::types::{
@@ -510,6 +511,56 @@ pub fn maybe_schedule_patoshi_unlock(
     let unlock_epoch = current_epoch.saturating_add(PATOSHI_UNLOCK_DELAY_EPOCHS);
     record.unlock_epoch = Some(unlock_epoch);
     Some(unlock_epoch)
+}
+
+/// Enforce the on-chain commitment after stateless verification of the transaction signatures.
+/// Returns a staged account for enrollment or rotation. The caller uses it when checking storage
+/// stake and persists it only after successful transaction charging.
+pub fn verify_pq_authorization(
+    account: &Account,
+    access_key: &AccessKey,
+    tx: &Transaction,
+) -> Result<Option<Account>, InvalidTxError> {
+    let commitment = account.bitcoin_pq_key();
+    let authorization = match (commitment, tx.bitcoin_authorization()) {
+        (None, None) => return Ok(None),
+        (None, Some(auth @ BitcoinAuthorization::Enroll(_))) => auth,
+        (
+            Some(key),
+            Some(auth @ (BitcoinAuthorization::Spend(_) | BitcoinAuthorization::Rotate { .. })),
+        ) if key == hash(auth.current_key()) => auth,
+        _ => return Err(InvalidTxError::InvalidSignature),
+    };
+
+    let Some(new_key) = authorization.new_key() else { return Ok(None) };
+    if !account.contract().is_none()
+        || !matches!(access_key.permission, AccessKeyPermission::FullAccess)
+        || tx.receiver_id() != tx.signer_id()
+        || !matches!(tx.actions(), [Action::Transfer(action)] if action.deposit.is_zero())
+    {
+        return Err(InvalidTxError::InvalidSignature);
+    }
+    let PublicKey::SECP256K1(key) = tx.public_key() else {
+        return Err(InvalidTxError::InvalidSignature);
+    };
+    if !near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(key)
+        .iter()
+        .any(|address| address == tx.signer_id().as_str())
+    {
+        return Err(InvalidTxError::InvalidSignature);
+    }
+
+    let mut updated = account.clone();
+    updated.set_bitcoin_pq_key(hash(new_key));
+    // Amounts and storage usage have fixed-width encodings, so their values do not affect length.
+    let old_size = borsh::object_length(account).expect("serialize account size") as u64;
+    let new_size = borsh::object_length(&updated).expect("serialize account size") as u64;
+    let usage = account
+        .storage_usage()
+        .checked_add(new_size.saturating_sub(old_size))
+        .ok_or(InvalidTxError::CostOverflow)?;
+    updated.set_storage_usage(usage);
+    Ok(Some(updated))
 }
 
 /// Detects if an account ID is a Bitcoin address (as opposed to NEAR-style).

@@ -27,6 +27,7 @@ pub async fn test_convert_block_changes_to_transactions(
                     storage_usage: 200000,
                     global_contract_hash: None,
                     global_contract_account_id: None,
+                    bitcoin_pq_key: None,
                 },
             },
         },
@@ -44,6 +45,7 @@ pub async fn test_convert_block_changes_to_transactions(
                     storage_usage: 200000,
                     global_contract_hash: None,
                     global_contract_account_id: None,
+                    bitcoin_pq_key: None,
                 },
             },
         },
@@ -59,6 +61,7 @@ pub async fn test_convert_block_changes_to_transactions(
                     storage_usage: 200000,
                     global_contract_hash: None,
                     global_contract_account_id: None,
+                    bitcoin_pq_key: None,
                 },
             },
         },
@@ -76,6 +79,7 @@ pub async fn test_convert_block_changes_to_transactions(
                     storage_usage: 200000,
                     global_contract_hash: None,
                     global_contract_account_id: None,
+                    bitcoin_pq_key: None,
                 },
             },
         },
@@ -91,6 +95,7 @@ pub async fn test_convert_block_changes_to_transactions(
             storage_usage: 200000,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         },
     );
     accounts_previous_state.insert(
@@ -103,6 +108,7 @@ pub async fn test_convert_block_changes_to_transactions(
             storage_usage: 200000,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         },
     );
     let transactions = convert_block_changes_to_transactions(

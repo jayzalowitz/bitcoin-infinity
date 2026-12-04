@@ -2,8 +2,8 @@ use crate::bitcoin_tx;
 use crate::config::{TransactionCost, total_prepaid_gas};
 use crate::near_primitives::account::Account;
 use crate::{AccessKeyUpdate, TxVerdict, VerificationResult};
-use near_crypto::PublicKey;
 use near_crypto::key_conversion::is_valid_staking_key;
+use near_crypto::{KeyType, PublicKey};
 use near_parameters::RuntimeConfig;
 use near_primitives::account::{AccessKey, AccessKeyPermission, FunctionCallPermission};
 use near_primitives::action::delegate::SignedDelegateAction;
@@ -201,18 +201,11 @@ pub fn maybe_auto_register_bitcoin_access_key(
         let height_floor = crate::access_keys::initial_nonce_value(registration_height);
         let tx_nonce_floor = tx_nonce
             .saturating_div(near_primitives::account::AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER)
-            .saturating_mul(
-                near_primitives::account::AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER,
-            );
+            .saturating_mul(near_primitives::account::AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER);
         let min_nonce = std::cmp::min(height_floor, tx_nonce_floor);
         if access_key.nonce < min_nonce {
             access_key.nonce = min_nonce;
-            set_access_key(
-                state_update,
-                signer_id.clone(),
-                tx_public_key.clone(),
-                &access_key,
-            );
+            set_access_key(state_update, signer_id.clone(), tx_public_key.clone(), &access_key);
         }
     }
 
@@ -720,7 +713,10 @@ pub fn validate_action(
         Action::UseGlobalContract(a) => validate_use_global_contract_action(a),
         Action::FunctionCall(a) => validate_function_call_action(limit_config, a),
         Action::Transfer(_) => Ok(()),
-        Action::Stake(a) => validate_stake_action(a),
+        Action::Stake(a) => {
+            validate_hybrid_key_version(&a.public_key, current_protocol_version)?;
+            validate_stake_action(a)
+        }
         Action::AddKey(a) => validate_add_key_action(limit_config, a, current_protocol_version),
         Action::DeleteKey(_) => Ok(()),
         Action::DeleteAccount(a) => validate_delete_action(a),
@@ -815,6 +811,20 @@ fn validate_function_call_action(
     Ok(())
 }
 
+fn validate_hybrid_key_version(
+    key: &PublicKey,
+    version: ProtocolVersion,
+) -> Result<(), ActionsValidationError> {
+    if matches!(key.key_type(), KeyType::Ed25519MlDsa65) {
+        require_protocol_feature(
+            ProtocolFeature::BitcoinPostQuantum,
+            "BitcoinPostQuantum",
+            version,
+        )?;
+    }
+    Ok(())
+}
+
 /// Validates `StakeAction`. Checks that the `public_key` is a valid staking key.
 fn validate_stake_action(action: &StakeAction) -> Result<(), ActionsValidationError> {
     if !is_valid_staking_key(&action.public_key) {
@@ -833,6 +843,7 @@ fn validate_add_key_action(
     action: &AddKeyAction,
     current_protocol_version: ProtocolVersion,
 ) -> Result<(), ActionsValidationError> {
+    validate_hybrid_key_version(&action.public_key, current_protocol_version)?;
     validate_access_key_permission(limit_config, &action.access_key.permission)?;
 
     // If this is a gas key, apply additional gas key validation
@@ -1400,6 +1411,9 @@ mod tests {
         let transaction_cost = tx_cost(config, &validated_tx.to_tx(), gas_price)?;
         let tx = validated_tx.to_tx();
 
+        if let Some(updated) = bitcoin_tx::verify_pq_authorization(&signer, &access_key, tx)? {
+            signer = updated;
+        }
         // Check if this is a gas key transaction
         let verdict = if let Some(nonce_index) = tx.nonce().nonce_index() {
             let current_nonce =
@@ -1432,6 +1446,130 @@ mod tests {
         result.apply(&mut signer, &mut access_key);
         set_tx_state_changes(state_update, &validated_tx, &signer, &access_key);
         Ok(result)
+    }
+
+    #[test]
+    fn enrolled_bitcoin_account_rejects_classical_spends_and_rotates() {
+        use bitinfinity_pq::{BitcoinAuthorization, BitcoinAuthorizationKind, SigningKey};
+        use near_primitives::transaction::{TransactionV0, TransferAction};
+
+        let secret = near_crypto::SecretKey::from_seed(KeyType::SECP256K1, "bitcoin pq test");
+        let pubkey = secret.public_key();
+        let address: AccountId =
+            near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(pubkey.unwrap_as_secp256k1())
+                [0]
+            .parse()
+            .unwrap();
+        let (_, mut state, gas_price) = setup_accounts(vec![(
+            address.clone(),
+            TESTING_INIT_BALANCE,
+            Balance::ZERO,
+            vec![],
+            false,
+            false,
+        )]);
+        set_access_key(&mut state, address.clone(), pubkey.clone(), &AccessKey::full_access());
+        let store = near_parameters::RuntimeConfigStore::test();
+        let version = ProtocolFeature::BitcoinPostQuantum.protocol_version();
+        let config = store.get_config(version);
+        let current = SigningKey::from_seed(&[17; 32]);
+        let replacement = SigningKey::from_seed(&[53; 32]);
+        let make_tx = |nonce: Nonce, recipient: AccountId, amount: Balance| TransactionV0 {
+            signer_id: address.clone(),
+            public_key: pubkey.clone(),
+            receiver_id: recipient,
+            block_hash: CryptoHash::default(),
+            nonce,
+            actions: vec![Action::Transfer(TransferAction { deposit: amount })],
+        };
+        let sign = |tx: Transaction| {
+            let signature = secret.sign(tx.get_hash_and_size().0.as_ref());
+            SignedTransaction::new(signature, tx)
+        };
+        let with_authorization = |body: TransactionV0, kind, current: &SigningKey, next| {
+            let bytes = borsh::to_vec(&body).unwrap();
+            let auth = BitcoinAuthorization::signed(kind, &bytes, current, next).unwrap();
+            sign(Transaction::V2(body, Box::new(auth)))
+        };
+        let enroll = with_authorization(
+            make_tx(1, address.clone(), Balance::ZERO),
+            BitcoinAuthorizationKind::Enroll,
+            &current,
+            None,
+        );
+        assert_eq!(
+            validate_transaction(config, enroll.clone(), version - 1).unwrap_err().0,
+            InvalidTxError::InvalidTransactionVersion
+        );
+        let enroll: SignedTransaction =
+            borsh::from_slice(&borsh::to_vec(&enroll).unwrap()).unwrap();
+        validate_verify_and_charge_transaction(
+            config, &mut state, enroll, gas_price, None, version,
+        )
+        .unwrap();
+        assert_eq!(
+            get_account(&state, &address).unwrap().unwrap().bitcoin_pq_key(),
+            Some(hash(&current.public_key()))
+        );
+
+        let amount = Balance::from_near(1);
+        let classical = sign(Transaction::V0(make_tx(2, bob_account(), amount)));
+        assert_eq!(
+            validate_verify_and_charge_transaction(
+                config, &mut state, classical, gas_price, None, version
+            )
+            .unwrap_err(),
+            InvalidTxError::InvalidSignature
+        );
+        let wrong_key = with_authorization(
+            make_tx(2, bob_account(), amount),
+            BitcoinAuthorizationKind::Spend,
+            &replacement,
+            None,
+        );
+        assert_eq!(
+            validate_verify_and_charge_transaction(
+                config, &mut state, wrong_key, gas_price, None, version
+            )
+            .unwrap_err(),
+            InvalidTxError::InvalidSignature
+        );
+        let spend = with_authorization(
+            make_tx(2, bob_account(), amount),
+            BitcoinAuthorizationKind::Spend,
+            &current,
+            None,
+        );
+        validate_verify_and_charge_transaction(config, &mut state, spend, gas_price, None, version)
+            .unwrap();
+
+        let rotate = with_authorization(
+            make_tx(3, address.clone(), Balance::ZERO),
+            BitcoinAuthorizationKind::Rotate,
+            &current,
+            Some(&replacement),
+        );
+        validate_verify_and_charge_transaction(
+            config, &mut state, rotate, gas_price, None, version,
+        )
+        .unwrap();
+        assert_eq!(
+            get_account(&state, &address).unwrap().unwrap().bitcoin_pq_key(),
+            Some(hash(&replacement.public_key()))
+        );
+        let old_key = with_authorization(
+            make_tx(4, bob_account(), amount),
+            BitcoinAuthorizationKind::Spend,
+            &current,
+            None,
+        );
+        assert_eq!(
+            validate_verify_and_charge_transaction(
+                config, &mut state, old_key, gas_price, None, version
+            )
+            .unwrap_err(),
+            InvalidTxError::InvalidSignature
+        );
     }
 
     mod zero_balance_account_tests {

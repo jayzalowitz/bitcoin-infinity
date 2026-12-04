@@ -1,18 +1,18 @@
 # Bitcoin Infinity Architecture Overview
 
-Bitcoin Infinity preserves Bitcoin keys and address semantics while running execution on a high-throughput PoS runtime.
+Bitcoin Infinity uses supported Bitcoin addresses as account IDs in a nearcore-based proof-of-stake runtime.
 
 ## Design Goals
 
 - Keep Bitcoin address/key UX intact.
-- Provide low-latency finality and high throughput (runtime benchmarked at 1M+ TPS across 70 shards).
+- Measure transaction inclusion under defined workloads and document finality separately.
 - Preserve a hard 21M supply model.
 - Expose Bitcoin Core-compatible RPC surfaces for existing wallet workflows.
 
 ## System Components
 
 - `bitinfinity-btcrpc`: JSON-RPC adapter that accepts Bitcoin Core-style methods and translates to chain-native behavior.
-- `bitinfinity-neard`: node binary and chain runtime entrypoint.
+- `bitinfinity-neard`: CLI wrapper that initializes and starts the forked node binary.
 - `bitinfinity-tools`: genesis generation, UTXO snapshot processing, key tooling, and CSV import of heuristically attributed Patoshi addresses.
 - `near-account-id` (fork): account validation layer extended to accept Bitcoin address formats.
 - `nearcore` (fork): consensus/runtime base with Bitcoin-compatible account and signature behavior.
@@ -47,14 +47,14 @@ The account validation path is centralized in the `near-account-id` fork and run
 ## Supply and Emission
 
 - Hard cap target remains 21,000,000 BIT equivalent.
-- Emission follows halving-oriented schedule adapted to wall-clock time semantics in PoS operation.
+- Epoch reward calculations use the configured inflation rate, total supply, and epoch duration.
 - The Patoshi genesis fix preserves each tagged address and its snapshot-derived BIT allocation. The runtime design applies a per-account floor while locked.
 
 See [Tokenomics and Governance](tokenomics-and-governance.md) for details.
 
 ## Protocol Limits
 
-The runtime inherits all execution limits at protocol version 84:
+Parameters for the checked-in protocol 84 testnet fixture include:
 
 - Gas limit per chunk: 1,000 Tgas
 - Max transaction size: 1.5 MiB

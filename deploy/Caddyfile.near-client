@@ -1,0 +1,9 @@
+# On the Bitcoin RPC host, set NEAR_RPC_URL=http://127.0.0.1:3031.
+http://127.0.0.1:3031 {
+	bind 127.0.0.1
+	reverse_proxy https://{$NEAR_RPC_HOST} {
+		transport http {
+			tls_curves x25519mlkem768
+		}
+	}
+}

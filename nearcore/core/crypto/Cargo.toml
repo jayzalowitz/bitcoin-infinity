@@ -12,6 +12,7 @@ publish = true
 workspace = true
 
 [dependencies]
+bitinfinity-pq = { path = "../../../bitinfinity-pq" }
 blake2.workspace = true
 borsh.workspace = true
 bs58.workspace = true
@@ -32,6 +33,7 @@ serde_json.workspace = true
 stdx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
+zeroize = "1"
 near-config-utils.workspace = true
 near-schema-checker-lib.workspace = true
 rand = { workspace = true, optional = true }

@@ -15,9 +15,11 @@ pub fn verify_block_vrf(
     vrf_value: &near_crypto::vrf::Value,
     vrf_proof: &near_crypto::vrf::Proof,
 ) -> Result<(), Error> {
-    let public_key =
-        near_crypto::key_conversion::convert_public_key(validator.public_key().unwrap_as_ed25519())
-            .unwrap();
+    let public_key = validator
+        .public_key()
+        .ed25519_for_vrf()
+        .and_then(|key| near_crypto::key_conversion::convert_public_key(&key))
+        .ok_or(Error::InvalidRandomnessBeaconOutput)?;
 
     if !public_key.is_vrf_valid(&prev_random_value.as_ref(), vrf_value, vrf_proof) {
         return Err(Error::InvalidRandomnessBeaconOutput);
@@ -67,4 +69,30 @@ pub fn verify_block_header_signature_with_epoch_manager(
     let block_producer =
         epoch_manager.get_block_producer_info(header.epoch_id(), header.height())?;
     Ok(header.signature().verify(header.hash().as_ref(), block_producer.public_key()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use near_crypto::{InMemorySigner, SecretKey};
+    use near_primitives::types::Balance;
+
+    #[test]
+    fn hybrid_validator_retains_the_existing_vrf() {
+        let account_id = "validator.bit".parse().unwrap();
+        let signer = InMemorySigner::from_secret_key(
+            account_id,
+            SecretKey::from_hybrid_seeds(&[41; 32], [97; 32]),
+        );
+        let stake = ValidatorStake::new(
+            signer.get_account_id(),
+            signer.public_key(),
+            Balance::from_near(1),
+        );
+        let previous = CryptoHash::hash_bytes(b"previous beacon value");
+        let (value, proof) = signer.compute_vrf_with_proof(previous.as_ref());
+        verify_block_vrf(stake.clone(), &previous, &value, &proof).unwrap();
+        let different = CryptoHash::hash_bytes(b"different beacon value");
+        assert!(verify_block_vrf(stake, &different, &value, &proof).is_err());
+    }
 }

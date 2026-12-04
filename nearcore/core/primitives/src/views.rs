@@ -81,6 +81,8 @@ pub struct AccountView {
     pub global_contract_hash: Option<CryptoHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_contract_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitcoin_pq_key: Option<CryptoHash>,
 }
 
 /// A view of the contract code.
@@ -111,6 +113,7 @@ impl From<&Account> for AccountView {
             storage_paid_at: 0,
             global_contract_hash,
             global_contract_account_id,
+            bitcoin_pq_key: account.bitcoin_pq_key(),
         }
     }
 }
@@ -130,7 +133,11 @@ impl From<&AccountView> for Account {
                 None => AccountContract::from_local_code_hash(view.code_hash),
             },
         };
-        Account::new(view.amount, view.locked, contract, view.storage_usage)
+        let mut account = Account::new(view.amount, view.locked, contract, view.storage_usage);
+        if let Some(key) = view.bitcoin_pq_key {
+            account.set_bitcoin_pq_key(key);
+        }
+        account
     }
 }
 

@@ -36,6 +36,7 @@ impl PublicKey {
                 let secret_key = SecretKey::SECP256K1(secp256k1_secret_key_from_seed(seed));
                 PublicKey::SECP256K1(secret_key.public_key().unwrap_as_secp256k1().clone())
             }
+            KeyType::Ed25519MlDsa65 => SecretKey::from_seed(key_type, seed).public_key(),
         }
     }
 }
@@ -49,6 +50,14 @@ impl SecretKey {
                 SecretKey::ED25519(crate::signature::ED25519SecretKey(keypair.to_keypair_bytes()))
             }
             KeyType::SECP256K1 => SecretKey::SECP256K1(secp256k1_secret_key_from_seed(seed)),
+            KeyType::Ed25519MlDsa65 => {
+                use sha2::{Digest, Sha256};
+                let pq_seed = Sha256::digest(seed.as_bytes()).into();
+                Self::Ed25519MlDsa65(std::sync::Arc::new(crate::signature::HybridSecretKey::new(
+                    ed25519_key_pair_from_seed(seed),
+                    pq_seed,
+                )))
+            }
         }
     }
 }
@@ -60,7 +69,10 @@ impl Signature {
     pub fn empty(key_type: KeyType) -> Self {
         match key_type {
             KeyType::ED25519 => Signature::ED25519(ed25519_dalek::Signature::from_bytes(&SIG)),
-            _ => unimplemented!(),
+            KeyType::Ed25519MlDsa65 => {
+                Signature::Ed25519MlDsa65(Box::new([0; 64 + bitinfinity_pq::SIGNATURE_LEN]))
+            }
+            KeyType::SECP256K1 => unimplemented!(),
         }
     }
 }

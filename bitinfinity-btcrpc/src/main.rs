@@ -38,6 +38,7 @@ mod keystore;
 mod near_client;
 mod near_tx_builder;
 mod patoshi;
+mod quantum;
 mod tx_translator;
 mod utxo_synth;
 
@@ -77,6 +78,8 @@ struct Cli {
 enum CliCommand {
     /// Sign an original Bitcoin owner's Patoshi authorization offline
     SignPatoshi(patoshi::SignCommand),
+    #[command(flatten)]
+    Quantum(quantum::Command),
 }
 
 // ============================================================================
@@ -456,7 +459,7 @@ pub struct RpcState {
     /// Balance snapshot for incoming tx detection: address -> last known balance in yoctoBIT
     balance_snapshot: RwLock<HashMap<String, String>>,
     /// Quantum keys registered per address: address -> Vec<(keytype, pubkey_hex)>
-    /// Enforcement is governance-gated via validator supermajority (see issue #2).
+    /// This compatibility registry is local to the RPC server.
     /// Supported key types: "dilithium3", "falcon512", "sphincsplus"
     quantum_keys: RwLock<QuantumKeyMap>,
 }
@@ -1231,7 +1234,10 @@ async fn rpc_handler(
         "submitheader" => handle_submitheader(&request),
         "upgradewallet" => handle_upgradewallet(&request),
         "verifychain" => handle_verifychain(&request),
-        // Quantum resistance (issue #2) — architecture active, enforcement governance-gated
+        // On-chain Bitcoin Infinity authorization
+        "submitquantumtransaction" => handle_submitquantumtransaction(&state, &request).await,
+        "getquantumstatus" => handle_getquantumstatus(&state, &request).await,
+        // Local compatibility registry (issue #2)
         "addquantumkey" => handle_addquantumkey(&state, &request).await,
         "removequantumkey" => handle_removequantumkey(&state, &request).await,
         "listquantumkeys" => handle_listquantumkeys(&state, &request).await,
@@ -1262,8 +1268,8 @@ async fn handle_getblockchaininfo(state: &RpcState, request: &JsonRpcRequest) ->
                 "headers": status.latest_block_height,
                 "bestblockhash": status.latest_block_hash,
                 "difficulty": 1.0,
-                "time": chrono::Utc::now().timestamp(),
-                "mediantime": chrono::Utc::now().timestamp(),
+                "time": jiff::Timestamp::now().as_second(),
+                "mediantime": jiff::Timestamp::now().as_second(),
                 "verificationprogress": if status.syncing { 0.5 } else { 1.0 },
                 "initialblockdownload": status.syncing,
                 "chainwork": format!("{:064x}", status.latest_block_height as u128 * 0x100000000u128),
@@ -1281,8 +1287,8 @@ async fn handle_getblockchaininfo(state: &RpcState, request: &JsonRpcRequest) ->
                 "headers": 0,
                 "bestblockhash": "",
                 "difficulty": 1.0,
-                "time": chrono::Utc::now().timestamp(),
-                "mediantime": chrono::Utc::now().timestamp(),
+                "time": jiff::Timestamp::now().as_second(),
+                "mediantime": jiff::Timestamp::now().as_second(),
                 "verificationprogress": 0.0,
                 "initialblockdownload": true,
                 "quantum_enforcement_active": false,
@@ -1352,7 +1358,7 @@ async fn handle_getblock(state: &RpcState, request: &JsonRpcRequest) -> JsonRpcR
                 .and_then(|v| v.as_u64())
                 .or_else(|| header.get("timestamp_nanosec").and_then(|v| v.as_u64()))
                 .map(|ns| ns / 1_000_000_000)
-                .unwrap_or_else(|| chrono::Utc::now().timestamp() as u64);
+                .unwrap_or_else(|| jiff::Timestamp::now().as_second() as u64);
 
             // Compute real confirmations
             let current_height = state
@@ -1792,7 +1798,7 @@ async fn resolve_synthetic_wallet_tx(state: &RpcState, txid: &str) -> Option<Syn
             amount_satoshis: satoshis,
             block_height,
             block_hash,
-            block_time: chrono::Utc::now().timestamp(),
+            block_time: jiff::Timestamp::now().as_second(),
             confirmations: 6,
         });
     }
@@ -2796,7 +2802,7 @@ async fn handle_gettransaction(state: &RpcState, request: &JsonRpcRequest) -> Js
                 (
                     0i64,
                     String::new(),
-                    chrono::Utc::now().timestamp(),
+                    jiff::Timestamp::now().as_second(),
                     0u64,
                     vec![],
                 )
@@ -2823,15 +2829,15 @@ async fn handle_gettransaction(state: &RpcState, request: &JsonRpcRequest) -> Js
                                         .get("timestamp")
                                         .and_then(|v| v.as_u64())
                                         .map(|t| (t / 1_000_000_000) as i64)
-                                        .unwrap_or(chrono::Utc::now().timestamp());
+                                        .unwrap_or(jiff::Timestamp::now().as_second());
                                     let h =
                                         header.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
                                     (ts, h)
                                 }
-                                Err(_) => (chrono::Utc::now().timestamp(), 0u64),
+                                Err(_) => (jiff::Timestamp::now().as_second(), 0u64),
                             }
                         } else {
-                            (chrono::Utc::now().timestamp(), 0u64)
+                            (jiff::Timestamp::now().as_second(), 0u64)
                         };
 
                         // Compute real confirmations
@@ -2886,7 +2892,7 @@ async fn handle_gettransaction(state: &RpcState, request: &JsonRpcRequest) -> Js
                     Err(_) => (
                         0i64,
                         String::new(),
-                        chrono::Utc::now().timestamp(),
+                        jiff::Timestamp::now().as_second(),
                         0u64,
                         vec![],
                     ),
@@ -3329,7 +3335,7 @@ async fn handle_getrawmempool(state: &RpcState, request: &JsonRpcRequest) -> Jso
     }
 
     // Verbose mode: return object with txid => mempool entry details
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut result = serde_json::Map::new();
     for (txid, entry) in &pending_entries {
         let size = if entry.raw_hex.is_empty() {
@@ -3934,7 +3940,7 @@ async fn handle_getwalletinfo(state: &RpcState, request: &JsonRpcRequest) -> Jso
             Some(until) => {
                 let now = std::time::Instant::now();
                 if until > now {
-                    (until - now).as_secs() as i64 + chrono::Utc::now().timestamp()
+                    (until - now).as_secs() as i64 + jiff::Timestamp::now().as_second()
                 } else {
                     0
                 }
@@ -4342,15 +4348,15 @@ async fn handle_listtransactions(state: &RpcState, request: &JsonRpcRequest) -> 
                         .get("timestamp")
                         .and_then(|v| v.as_u64())
                         .map(|t| (t / 1_000_000_000) as i64)
-                        .unwrap_or(chrono::Utc::now().timestamp())
+                        .unwrap_or(jiff::Timestamp::now().as_second())
                 }
-                Err(_) => chrono::Utc::now().timestamp(),
+                Err(_) => jiff::Timestamp::now().as_second(),
             };
             (confs, ts)
         } else if entry.near_tx_hash.starts_with("pending:")
             || entry.near_tx_hash.starts_with("error:")
         {
-            (0i64, chrono::Utc::now().timestamp())
+            (0i64, jiff::Timestamp::now().as_second())
         } else {
             match state
                 .near_client
@@ -4372,7 +4378,7 @@ async fn handle_listtransactions(state: &RpcState, request: &JsonRpcRequest) -> 
                                     .get("timestamp")
                                     .and_then(|v| v.as_u64())
                                     .map(|t| (t / 1_000_000_000) as i64)
-                                    .unwrap_or(chrono::Utc::now().timestamp());
+                                    .unwrap_or(jiff::Timestamp::now().as_second());
                                 let confs = if h > 0 && current_height >= h {
                                     (current_height - h + 1) as i64
                                 } else {
@@ -4380,13 +4386,13 @@ async fn handle_listtransactions(state: &RpcState, request: &JsonRpcRequest) -> 
                                 };
                                 (confs, ts)
                             }
-                            Err(_) => (1i64, chrono::Utc::now().timestamp()),
+                            Err(_) => (1i64, jiff::Timestamp::now().as_second()),
                         }
                     } else {
-                        (1i64, chrono::Utc::now().timestamp())
+                        (1i64, jiff::Timestamp::now().as_second())
                     }
                 }
-                Err(_) => (0i64, chrono::Utc::now().timestamp()),
+                Err(_) => (0i64, jiff::Timestamp::now().as_second()),
             }
         };
 
@@ -5565,7 +5571,7 @@ async fn handle_getmempoolentry(state: &RpcState, request: &JsonRpcRequest) -> J
                 "weight": vsize * 4,
                 "fee": fee_btc,
                 "modifiedfee": fee_btc,
-                "time": chrono::Utc::now().timestamp(),
+                "time": jiff::Timestamp::now().as_second(),
                 "height": height,
                 "descendantcount": 1,
                 "descendantsize": vsize,
@@ -7044,8 +7050,8 @@ async fn handle_listsinceblock(state: &RpcState, request: &JsonRpcRequest) -> Js
                     .get("timestamp")
                     .and_then(|v| v.as_u64())
                     .map(|t| (t / 1_000_000_000) as i64)
-                    .unwrap_or(chrono::Utc::now().timestamp()),
-                Err(_) => chrono::Utc::now().timestamp(),
+                    .unwrap_or(jiff::Timestamp::now().as_second()),
+                Err(_) => jiff::Timestamp::now().as_second(),
             };
 
             if wallet_addrs.contains(&entry.receiver_id) {
@@ -7084,7 +7090,7 @@ async fn handle_listsinceblock(state: &RpcState, request: &JsonRpcRequest) -> Js
                                 .get("timestamp")
                                 .and_then(|v| v.as_u64())
                                 .map(|t| (t / 1_000_000_000) as i64)
-                                .unwrap_or(chrono::Utc::now().timestamp());
+                                .unwrap_or(jiff::Timestamp::now().as_second());
                             let confs = if h > 0 && current_height >= h {
                                 (current_height - h + 1) as i64
                             } else {
@@ -7092,10 +7098,10 @@ async fn handle_listsinceblock(state: &RpcState, request: &JsonRpcRequest) -> Js
                             };
                             (h, ts, confs)
                         }
-                        Err(_) => (0u64, chrono::Utc::now().timestamp(), 1i64),
+                        Err(_) => (0u64, jiff::Timestamp::now().as_second(), 1i64),
                     }
                 } else {
-                    (0u64, chrono::Utc::now().timestamp(), 1i64)
+                    (0u64, jiff::Timestamp::now().as_second(), 1i64)
                 }
             }
             Err(_) => continue,
@@ -7196,7 +7202,7 @@ async fn handle_listdescriptors(state: &RpcState, request: &JsonRpcRequest) -> J
             };
             Some(json!({
                 "desc": desc,
-                "timestamp": chrono::Utc::now().timestamp(),
+                "timestamp": jiff::Timestamp::now().as_second(),
                 "active": true,
                 "internal": false,
                 "range": [0, 0],
@@ -8516,7 +8522,28 @@ async fn handle_sendneartx(state: &RpcState, request: &JsonRpcRequest) -> JsonRp
                             .to_string(),
                     ),
                 };
-                ValidatedSendNearAction::Stake(ParsedBitcoinTx::satoshis_to_yocto(sat))
+                let stake = ParsedBitcoinTx::satoshis_to_yocto(sat);
+                match action_obj.get("validator_key") {
+                    None => ValidatedSendNearAction::Stake(stake),
+                    Some(value) => {
+                        let key = value
+                            .as_str()
+                            .and_then(|key| key.split_once(':'))
+                            .filter(|(kind, _)| *kind == bitinfinity_pq::VALIDATOR_KEY_TYPE)
+                            .and_then(|(_, key)| {
+                                let mut bytes = [0; 32 + bitinfinity_pq::PUBLIC_KEY_LEN];
+                                hex::decode_to_slice(key, &mut bytes).ok().map(|()| bytes)
+                            });
+                        let Some(key) = key else {
+                            return err_response(
+                                &request.id,
+                                -32602,
+                                "Invalid hybrid validator public key".into(),
+                            );
+                        };
+                        ValidatedSendNearAction::Ready(NearAction::stake_hybrid(stake, &key))
+                    }
+                }
             }
             "add_function_call_key" => {
                 let pk_hex = action_obj
@@ -10730,7 +10757,7 @@ async fn handle_getchaintxstats(state: &RpcState, request: &JsonRpcRequest) -> J
             ok_response(
                 &request.id,
                 json!({
-                    "time": chrono::Utc::now().timestamp(),
+                    "time": jiff::Timestamp::now().as_second(),
                     "txcount": height * 2, // approximate: 2 tx per block on average
                     "window_final_block_hash": status.latest_block_hash,
                     "window_final_block_height": height,
@@ -10789,7 +10816,7 @@ async fn handle_getmempoolancestors(state: &RpcState, request: &JsonRpcRequest) 
         return ok_response(&request.id, json!(ancestor_txids));
     }
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut result = serde_json::Map::new();
     for ancestor_txid in ancestor_txids {
         if let Some(entry) = pending_entries.get(&ancestor_txid) {
@@ -10843,7 +10870,7 @@ async fn handle_getmempooldescendants(
         return ok_response(&request.id, json!(descendant_txids));
     }
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut result = serde_json::Map::new();
     for descendant_txid in descendant_txids {
         if let Some(entry) = pending_entries.get(&descendant_txid) {
@@ -10867,7 +10894,7 @@ async fn handle_getnettotals(state: &RpcState, request: &JsonRpcRequest) -> Json
         json!({
             "totalbytesrecv": bytes_estimate,
             "totalbytessent": bytes_estimate / 2,
-            "timemillis": chrono::Utc::now().timestamp_millis(),
+            "timemillis": jiff::Timestamp::now().as_millisecond(),
             "uploadtarget": {
                 "timeframe": 86400,
                 "target": 0,
@@ -10892,7 +10919,7 @@ async fn handle_getnodeaddresses(state: &RpcState, request: &JsonRpcRequest) -> 
                         .and_then(|v| v.as_str())
                         .unwrap_or("0.0.0.0:24567");
                     addresses.push(json!({
-                        "time": chrono::Utc::now().timestamp(),
+                        "time": jiff::Timestamp::now().as_second(),
                         "services": 1033,
                         "address": addr.split(':').next().unwrap_or("0.0.0.0"),
                         "port": addr.split(':').nth(1).and_then(|p| p.parse::<u16>().ok()).unwrap_or(24567),
@@ -11161,7 +11188,64 @@ fn handle_verifychain(request: &JsonRpcRequest) -> JsonRpcResponse {
 // Quantum resistance handlers (issue #2)
 // ============================================================================
 
-/// Supported quantum key algorithms.
+async fn handle_submitquantumtransaction(
+    state: &RpcState,
+    request: &JsonRpcRequest,
+) -> JsonRpcResponse {
+    let Some(encoded) = get_str_param(&request.params, 0) else {
+        return err_response(
+            &request.id,
+            -32602,
+            "Expected a base64 version 2 signed transaction".into(),
+        );
+    };
+    if !base64_decode(encoded).is_ok_and(|bytes| {
+        bytes.first() == Some(&bitinfinity_pq::BITCOIN_TX_VERSION)
+            && bytes.get(1).is_some_and(|len| *len > 0)
+    }) {
+        return err_response(
+            &request.id,
+            -22,
+            "Expected a base64 version 2 signed transaction".into(),
+        );
+    }
+    match state.near_client.send_tx(encoded, "FINAL").await {
+        Ok(outcome) => ok_response(&request.id, outcome),
+        Err(error) => err_response(&request.id, -26, error),
+    }
+}
+
+async fn handle_getquantumstatus(state: &RpcState, request: &JsonRpcRequest) -> JsonRpcResponse {
+    let Some(address) = get_str_param(&request.params, 0) else {
+        return err_response(&request.id, -32602, "Expected a Bitcoin address".into());
+    };
+    if !AccountIdRef::new(address).is_ok_and(|account| {
+        account.get_account_type() == near_account_id::AccountType::BtcImplicitAccount
+    }) {
+        return err_response(&request.id, -5, "Invalid Bitcoin address".into());
+    }
+    let result = state
+        .near_client
+        .call(
+            "query",
+            json!({
+                "request_type": "view_account", "finality": "final", "account_id": address,
+            }),
+        )
+        .await;
+    match result {
+        Ok(account) => {
+            let commitment = account.get("bitcoin_pq_key").and_then(|key| key.as_str());
+            ok_response(
+                &request.id,
+                json!({"address": address, "enforcement_active": commitment.is_some(), "key_commitment": commitment}),
+            )
+        }
+        Err(error) => err_response(&request.id, -5, error),
+    }
+}
+
+/// Accepted labels for the local compatibility registry.
 const QUANTUM_KEY_TYPES: &[&str] = &["dilithium3", "falcon512", "sphincsplus"];
 
 fn quantum_casefold_address(address: &str) -> Option<String> {
@@ -11252,8 +11336,7 @@ fn sync_quantum_keys_for_address(
 /// - keytype: "dilithium3" | "falcon512" | "sphincsplus"
 /// - pubkey_hex: hex-encoded public key bytes
 ///
-/// Enforcement is NOT yet active — registration prepares accounts for when
-/// the validator set activates enforcement via supermajority vote (issue #2).
+/// Legacy local registry. Use submitquantumtransaction to enroll on chain.
 async fn handle_addquantumkey(state: &RpcState, request: &JsonRpcRequest) -> JsonRpcResponse {
     let address = match get_str_param(&request.params, 0) {
         Some(a) => a.to_string(),
@@ -11363,7 +11446,7 @@ async fn handle_addquantumkey(state: &RpcState, request: &JsonRpcRequest) -> Jso
             "pubkey_hex": pubkey_hex,
             "registered": true,
             "enforcement_active": false,
-            "note": "Quantum key registered. Enforcement activates via validator supermajority vote (see issue #2)."
+            "note": "Stored in this RPC server's local registry. Use getquantumstatus to check on-chain authorization."
         }),
     )
 }
@@ -11723,9 +11806,13 @@ async fn main() {
     env_logger::init();
 
     let cli = Cli::parse();
-    if let Some(CliCommand::SignPatoshi(command)) = cli.command {
-        match command.run() {
-            Ok(signature) => println!("{signature}"),
+    if let Some(command) = cli.command {
+        let result = match command {
+            CliCommand::SignPatoshi(cmd) => cmd.run(),
+            CliCommand::Quantum(cmd) => cmd.run(),
+        };
+        match result {
+            Ok(output) => println!("{output}"),
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -11832,7 +11919,8 @@ async fn main() {
     println!("              stakenearsatoshis, unstake, addnearkey, deletenearkey,");
     println!("              closenearaccount, getvalidatorinfo, listaccountkeys, sendneartx,");
     println!("              createnearaccount, fundgaskey, withdrawgaskey");
-    println!("  Quantum:    addquantumkey, removequantumkey, listquantumkeys (issue #2)");
+    println!("  Quantum:    getquantumstatus, submitquantumtransaction");
+    println!("              addquantumkey, removequantumkey, listquantumkeys (local registry)");
     println!("  Patoshi:    getpatoshistatus, patoshiunlock, patoshistake");
     println!("  NEAR RPC:   getchunk, getreceipt, getchangesinblock, getchanges,");
     println!("              gettxreceipts, getprotocolconfig, getgenesisconfig, getnodehealth,");

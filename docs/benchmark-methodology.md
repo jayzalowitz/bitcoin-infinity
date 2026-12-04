@@ -4,18 +4,9 @@ Status: methodology and runner automation implemented; full-duration and pilot b
 
 This document defines how throughput and latency claims are measured for Bitcoin Infinity.
 
-## Upstream Reference
-
-The upstream runtime has been benchmarked at 1,000,000+ TPS across 70 shards using stateless validation (native token transfers, ~1 hour sustained, Google Cloud C4D at ~$900/month). Per-shard throughput: ~14,800 TPS. Bitcoin Infinity runs the same runtime code — the benchmarks below measure our single-shard testnet configuration independently.
-
-Full protocol parameters: [Protocol Limits](protocol-limits.md)
-
 ## Scope
 
-- Network: private testnet (single shard)
-- Consensus: Proof of Stake
-- Measurement unit: successfully finalized on-chain transactions
-- Finality definition: transaction included and execution outcome available from RPC
+The published March 5 runs used a single-shard local network and the native transaction generator. The summary's average and peak rates come from generator log samples of chunk inclusion. The metrics include separate success and failure counters. A wallet-to-finality latency percentile requires separate timestamped client measurements. [Baseline log](benchmark-artifacts/release-candidate-20260305T170837Z/baseline/neard.log) · [Summary](benchmark-artifacts/release-candidate-20260305T170837Z/summary.json)
 
 ## Reporting Rules
 
@@ -74,11 +65,9 @@ The runner will:
   - runtime timeout (`duration + --run-grace`) after schedule starts
 - exit non-zero if any profile has non-zero `effective_run_status` (use `--allow-nonzero-run-status` to override while keeping diagnostics).
 
-## Transaction Mix
+## Transaction mix
 
-- 90% simple value transfers
-- 10% wallet/RPC compatibility operations (UTXO listing, raw tx lookups)
-- All transactions signed using secp256k1 account flow
+The generator submits native transactions directly to the benchmark network. Testing the Bitcoin RPC path, wallet signing, and end-to-end confirmation latency requires a client workload exercising those operations.
 
 ## Required Artifacts
 

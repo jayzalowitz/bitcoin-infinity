@@ -4,7 +4,7 @@ use near_crypto::{ED25519PublicKey, ED25519SecretKey, PublicKey, Secp256K1Public
 use near_primitives::types::AccountId;
 use near_primitives::utils::derive_near_implicit_account_id;
 use near_primitives_core::account::id::AccountType;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 // there is nothing special about this key, it's just some randomly generated one.
 // We will ensure that every account in the target chain has at least one full access
@@ -103,6 +103,20 @@ pub fn map_key(key: &PublicKey, secret: Option<&[u8; crate::secret::SECRET_LEN]>
     match key {
         PublicKey::ED25519(k) => SecretKey::ED25519(map_ed25519(k, secret)),
         PublicKey::SECP256K1(k) => SecretKey::SECP256K1(map_secp256k1(k, secret)),
+        PublicKey::Ed25519MlDsa65(_) => {
+            let public = key.key_data();
+            let mut seeds = [0; 64];
+            let public_hash: [u8; 32] = Sha256::digest(public).into();
+            let hk = Hkdf::<Sha256>::new(
+                Some(&public_hash),
+                secret.map(|key| &key[..]).unwrap_or(&public_hash),
+            );
+            hk.expand(b"bitcoin-infinity mirror hybrid key", &mut seeds).unwrap();
+            SecretKey::from_hybrid_seeds(
+                seeds[..32].try_into().unwrap(),
+                seeds[32..].try_into().unwrap(),
+            )
+        }
     }
 }
 

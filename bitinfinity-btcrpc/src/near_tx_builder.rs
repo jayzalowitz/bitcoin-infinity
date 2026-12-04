@@ -94,6 +94,18 @@ impl NearAction {
         NearAction(buf)
     }
 
+    pub fn stake_hybrid(
+        stake_amount: u128,
+        key: &[u8; 32 + bitinfinity_pq::PUBLIC_KEY_LEN],
+    ) -> Self {
+        let mut buf = Vec::with_capacity(18 + key.len());
+        buf.push(action_kind::STAKE);
+        buf.extend_from_slice(&stake_amount.to_le_bytes());
+        buf.push(bitinfinity_pq::VALIDATOR_KEY_TAG);
+        buf.extend_from_slice(key);
+        NearAction(buf)
+    }
+
     /// AddKey with FullAccess permission (secp256k1 key).
     pub fn add_full_access_key(public_key_uncompressed: &[u8; 64]) -> Self {
         let mut buf = Vec::with_capacity(1 + 1 + 64 + 8 + 1);
@@ -303,7 +315,26 @@ impl NearTxBuilder {
             return Err("Transaction must have at least one action".to_string());
         }
 
-        let tx_bytes = self.borsh_serialize_tx();
+        Self::sign_bytes(self.borsh_serialize_tx(), secret_key)
+    }
+
+    pub fn sign_quantum(
+        &self,
+        secret_key: &SecretKey,
+        kind: bitinfinity_pq::BitcoinAuthorizationKind,
+        current: &bitinfinity_pq::SigningKey,
+        next: Option<&bitinfinity_pq::SigningKey>,
+    ) -> Result<String, String> {
+        let body = self.borsh_serialize_tx();
+        let authorization =
+            bitinfinity_pq::BitcoinAuthorization::signed(kind, &body, current, next)?;
+        let mut tx = vec![bitinfinity_pq::BITCOIN_TX_VERSION];
+        tx.extend_from_slice(&body);
+        borsh::BorshSerialize::serialize(&authorization, &mut tx).map_err(|err| err.to_string())?;
+        Self::sign_bytes(tx, secret_key)
+    }
+
+    fn sign_bytes(tx_bytes: Vec<u8>, secret_key: &SecretKey) -> Result<String, String> {
         let tx_hash = Sha256::digest(&tx_bytes);
 
         let secp = Secp256k1::new();

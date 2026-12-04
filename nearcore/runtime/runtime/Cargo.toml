@@ -65,6 +65,7 @@ test_features = [
 ]
 
 [dev-dependencies]
+bitinfinity-pq = { path = "../../../bitinfinity-pq" }
 assert_matches.workspace = true
 enum-map.workspace = true
 hex.workspace = true

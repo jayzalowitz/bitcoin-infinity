@@ -5,7 +5,7 @@ Date: March 4, 2026
 
 ## Abstract
 
-Bitcoin Infinity is a Layer 1 protocol that maps Bitcoin address ownership into a smart-contract-capable execution environment built on a high-performance PoS runtime. The core objective is operational continuity for Bitcoin holders: the same Bitcoin private keys can authorize transactions on Bitcoin Infinity, while the chain offers fast finality, account-based state, and programmable execution.
+Bitcoin Infinity is a Layer 1 protocol that maps Bitcoin address ownership into a smart-contract-capable execution environment built on a high-performance PoS runtime. The core objective is operational continuity for Bitcoin holders: the same Bitcoin private keys can authorize transactions on Bitcoin Infinity, with account-based state and WebAssembly contract execution.
 
 This whitepaper documents the implemented architecture, launch constraints, and current security/economic controls as represented in the repository.
 
@@ -16,7 +16,7 @@ This whitepaper documents the implemented architecture, launch constraints, and 
    - No bridging prerequisite.
    - Account IDs are Bitcoin addresses.
 2. Preserve hard-supply invariants.
-   - 21M cap model retained in protocol economics.
+   - A lifetime cap of 21 million BIT is a design goal.
 3. Add smart contract execution and validator economics.
    - Account-based state and contract calls via the execution runtime.
 4. Keep launch process auditable and reproducible.
@@ -88,9 +88,7 @@ Launch readiness and external approvals are tracked in [launch readiness gates](
 
 ### 6.1 Supply
 
-- Hard cap model of 21,000,000 BIT.
-- Genesis allocation derived from Bitcoin UTXO snapshot state.
-- Remaining emission distributed through staking schedule controls.
+Genesis totals snapshot allocations, configured validator funding, and treasury funding. The epoch reward calculation uses supply, epoch duration, and the configured inflation rate.
 
 ### 6.2 Denomination model
 
@@ -101,7 +99,7 @@ Detailed economics and governance references are maintained in `tokenomics-and-g
 
 ## 7. Protocol Limits
 
-Bitcoin Infinity inherits execution limits at protocol version 84. All execution limits — gas, contract size, transaction size, storage costs, and VM constraints — are documented in the protocol limits reference.
+The protocol limits reference lists parameters for the checked-in v84 testnet configuration.
 
 Key limits:
 
@@ -117,16 +115,7 @@ Full parameter tables with source references are maintained in [`protocol-limits
 
 ## 8. Performance and Throughput Positioning
 
-The execution runtime has been independently benchmarked at over 1,000,000 TPS using 70 shards with stateless validation (native token transfers, sustained for ~1 hour per run, Google Cloud C4D hardware). Per-shard throughput in that benchmark was ~14,800 TPS.
-
-Bitcoin Infinity testnet currently runs a single shard. Measured single-shard throughput values are published in `benchmark-methodology.md`. Multi-shard scaling is architectural — throughput scales approximately linearly with shard count, and the protocol supports dynamic resharding.
-
-Throughput claims in this project follow these rules:
-
-- Single-shard measured results are always reported separately from multi-shard projections.
-- The 1M TPS figure is attributed to an upstream runtime benchmark, not claimed as a Bitcoin Infinity production metric.
-- Methodology, command lines, and artifacts are documented in `benchmark-methodology.md`.
-- Full protocol parameters are documented in [`protocol-limits.md`](protocol-limits.md).
+The March 5, 2026 local single-shard baseline targeted 1,000 TPS for 20 seconds. It recorded a mean chunk-inclusion rate of 621.389 TPS and a peak of 889.315 TPS. Results for other workloads, public-network finality, and multi-shard performance require measurements in their respective configurations. [Benchmark methodology](benchmark-methodology.md) · [Raw summary](benchmark-artifacts/release-candidate-20260305T170837Z/summary.json)
 
 ## 9. Security Model and Assurance
 

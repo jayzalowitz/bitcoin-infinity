@@ -1246,6 +1246,9 @@ impl TryFrom<&PublicKey> for near_crypto::PublicKey {
             CurveType::Secp256k1 => {
                 near_crypto::PublicKey::SECP256K1((hex_bytes.as_ref() as &[u8]).try_into()?)
             }
+            CurveType::Ed25519MlDsa65 => {
+                near_crypto::PublicKey::Ed25519MlDsa65((hex_bytes.as_ref() as &[u8]).try_into()?)
+            }
         })
     }
 }
@@ -1258,6 +1261,8 @@ pub(crate) enum CurveType {
     Edwards25519,
     /// SEC compressed - 33 bytes (<https://secg.org/sec1-v2.pdf#subsubsection.2.3.3>)
     Secp256k1,
+    #[serde(rename = "ed25519-ml-dsa-65")]
+    Ed25519MlDsa65,
 }
 
 impl From<near_crypto::KeyType> for CurveType {
@@ -1265,6 +1270,7 @@ impl From<near_crypto::KeyType> for CurveType {
         match key_type {
             near_crypto::KeyType::ED25519 => Self::Edwards25519,
             near_crypto::KeyType::SECP256K1 => Self::Secp256k1,
+            near_crypto::KeyType::Ed25519MlDsa65 => Self::Ed25519MlDsa65,
         }
     }
 }
@@ -1312,6 +1318,8 @@ impl TryFrom<&Signature> for near_crypto::Signature {
 pub(crate) enum SignatureType {
     /// `R (32-byte) || s (32-bytes)` - `64 bytes`
     Ed25519,
+    #[serde(rename = "ed25519-ml-dsa-65")]
+    Ed25519MlDsa65,
     /* Rosetta Spec also provides:
      *
      * /// `r (32-bytes) || s (32-bytes)` - `64 bytes`
@@ -1330,6 +1338,7 @@ impl From<near_crypto::KeyType> for SignatureType {
     fn from(key_type: near_crypto::KeyType) -> Self {
         match key_type {
             near_crypto::KeyType::ED25519 => Self::Ed25519,
+            near_crypto::KeyType::Ed25519MlDsa65 => Self::Ed25519MlDsa65,
             near_crypto::KeyType::SECP256K1 => {
                 unimplemented!("SECP256K1 keys are not implemented in Rosetta yet")
             }
@@ -1341,6 +1350,7 @@ impl From<SignatureType> for near_crypto::KeyType {
     fn from(signature_type: SignatureType) -> Self {
         match signature_type {
             SignatureType::Ed25519 => Self::ED25519,
+            SignatureType::Ed25519MlDsa65 => Self::Ed25519MlDsa65,
         }
     }
 }

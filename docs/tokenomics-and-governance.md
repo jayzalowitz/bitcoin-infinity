@@ -2,18 +2,11 @@
 
 This document summarizes supply constraints, emission strategy, and governance-sensitive controls.
 
-## Supply Invariant
+## Genesis supply and epoch rewards
 
-Bitcoin Infinity targets the Bitcoin-style hard cap:
+BIT uses 10²⁴ yoctoBIT per unit. The genesis builder totals the imported balances, validator allocation and treasury funding. Its generated genesis sets the maximum inflation rate to zero. The checked-in testnet fixture has its own configuration. [Genesis builder](../bitinfinity-tools/src/genesis_builder.rs) · [Testnet genesis](../genesis-testnet/genesis.json)
 
-- `21,000,000` BIT total supply
-- denomination pipeline supports satoshi and sub-satoshi precision mapping (`finney` / yocto units)
-
-## Emission Model
-
-- halving-oriented issuance schedule is preserved conceptually
-- PoS execution requires wall-clock-aware adaptation rather than PoW block-count assumptions
-- staking rewards replace miner rewards in security economics
+The epoch reward calculator takes total supply, epoch duration and the configured maximum inflation rate as inputs. A 21 million BIT lifetime cap and a Bitcoin-style halving schedule are design goals that would require additional consensus rules. [Reward calculation](../nearcore/chain/epoch-manager/src/reward_calculator.rs)
 
 ## Patoshi Floor Policy
 
@@ -24,12 +17,6 @@ The v85 runtime design uses v2 lock records from new genesis. Until unlock, each
 At an epoch transition, the runtime sweep takes at most the smaller of the account's liquid balance and the amount by which its combined balance exceeds its floor. Any excess held in stake can be swept once it becomes liquid while the account is still locked. The sweep credits the liquid balance of the runtime foundation account (`near`). [Sweep calculation and foundation account](../nearcore/runtime/runtime/src/bitcoin_tx.rs) · [Runtime debit and credit](../nearcore/runtime/runtime/src/lib.rs)
 
 Validator rewards follow the epoch reward calculation, including stake and production requirements. The runtime adds eligible validator rewards to locked stake. The sweep is a liquid transfer, and any foundation staking requires a separate staking action under the applicable validator rules. [Epoch reward calculation](../nearcore/chain/epoch-manager/src/reward_calculator.rs) · [Runtime reward and sweep handling](../nearcore/runtime/runtime/src/lib.rs)
-
-## Why This Matters
-
-- preserves Bitcoin scarcity narrative
-- keeps issuance predictable for validators and integrators
-- maintains explicit policy around historically sensitive balances
 
 ## Governance Surfaces
 

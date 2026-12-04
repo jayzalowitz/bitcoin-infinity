@@ -9,12 +9,12 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use bitcoin::{Address, AddressType, Network};
 use borsh::{BorshDeserialize, BorshSerialize};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::str::FromStr;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 // ============================================================================
 // nearcore-compatible genesis types
@@ -157,6 +157,11 @@ pub struct ValidatorConfig {
     pub balance_yocto: u128,
 }
 
+fn genesis_timestamp(time: OffsetDateTime) -> Result<String, Box<dyn std::error::Error>> {
+    let utc = time.to_offset(UtcOffset::UTC).replace_nanosecond(0)?;
+    Ok(utc.format(&Rfc3339)?)
+}
+
 impl GenesisBuilder {
     pub fn new(chain_id: String, output_dir: std::path::PathBuf) -> Self {
         GenesisBuilder {
@@ -171,10 +176,14 @@ impl GenesisBuilder {
         genesis_time: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         if let Some(raw) = genesis_time {
-            let canonical = DateTime::parse_from_rfc3339(&raw)
-                .map_err(|e| format!("Invalid --genesis-time (RFC3339 required): {}", e))?
-                .with_timezone(&Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let parsed = OffsetDateTime::parse(&raw, &Rfc3339)
+                .map_err(|e| format!("Invalid --genesis-time (RFC3339 required): {}", e))?;
+            let mut canonical = genesis_timestamp(parsed)?;
+            // The time crate maps a leap second to 59.999999999. Keep the RFC 3339
+            // second when serializing so existing genesis timestamps hash identically.
+            if raw.get(17..19) == Some("60") {
+                canonical.replace_range(17..19, "60");
+            }
             self.genesis_time = Some(canonical);
         }
         Ok(self)
@@ -318,10 +327,10 @@ impl GenesisBuilder {
         // 5. Build the complete genesis
         let mut genesis = Genesis {
             protocol_version: if patoshi_registry.is_empty() { 84 } else { 85 },
-            genesis_time: self
-                .genesis_time
-                .clone()
-                .unwrap_or_else(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            genesis_time: match &self.genesis_time {
+                Some(time) => time.clone(),
+                None => genesis_timestamp(OffsetDateTime::now_utc())?,
+            },
             chain_id: self.chain_id.clone(),
             genesis_height: 0,
             num_block_producer_seats: 1,
@@ -405,6 +414,19 @@ impl GenesisBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_genesis_time_preserves_offset_and_leap_second_inputs() {
+        for (input, expected) in [
+            ("2026-01-01T01:00:00.123+01:00", "2026-01-01T00:00:00Z"),
+            ("2017-01-01T00:59:60+01:00", "2016-12-31T23:59:60Z"),
+        ] {
+            let builder = GenesisBuilder::new(String::new(), Default::default())
+                .with_genesis_time(Some(input.to_owned()))
+                .unwrap();
+            assert_eq!(builder.genesis_time.as_deref(), Some(expected));
+        }
+    }
 
     fn test_validator() -> ValidatorConfig {
         ValidatorConfig {

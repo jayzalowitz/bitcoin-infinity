@@ -81,14 +81,14 @@ impl Transaction {
 
     pub fn actions_mut(&mut self) -> &mut Vec<Action> {
         match self {
-            Transaction::V0(tx) => &mut tx.actions,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &mut tx.actions,
             Transaction::V1(tx) => &mut tx.actions,
         }
     }
 
     pub fn nonce_mut(&mut self) -> &mut Nonce {
         match self {
-            Transaction::V0(tx) => &mut tx.nonce,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &mut tx.nonce,
             Transaction::V1(tx) => match &mut tx.nonce {
                 TransactionNonce::Nonce { nonce } => nonce,
                 TransactionNonce::GasKeyNonce { nonce_index: _, nonce } => nonce,

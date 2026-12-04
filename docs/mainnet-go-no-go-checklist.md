@@ -4,7 +4,7 @@ Last updated: March 16, 2026.
 
 This checklist is the decision artifact for mainnet launch. A `GO` decision requires every item below to be explicitly marked complete with owner, evidence, and date.
 
-Decision status: `GO` (all gates and signoff fields currently complete)
+Decision status: `GO` for the March 2026 candidate and planned window identified below. The record predates v85 Patoshi locks and v86 hybrid signing. Deployment and activation of those features require release-specific evidence.
 
 Tip: use `scripts/launch/prefill_go_no_go_signoff.sh` to prefill the signoff block with format-valid launch metadata.
 Tip: use `scripts/launch/update_go_no_go_gate.sh` to update gate rows with validated owner/evidence/date metadata.
@@ -56,3 +56,15 @@ Tip: use `scripts/launch/generate_external_gate_packet.sh` to prefill external-g
    - Decision timestamp: RFC3339 UTC timestamp
 7. A checklist with unresolved gate/signoff requirements cannot declare final decision `GO` (validator-enforced).
 8. `check_go_no_go_checklist.sh --require-go` requires final decision field `GO`.
+
+
+## Protocol 86 activation evidence
+
+The March signoff records the release candidate identified above. For a release
+that includes protocol 86, require a completed testnet rehearsal covering both
+Bitcoin-address enrollment and validator rotation. Record finalized positive and
+negative transaction outcomes, mixed-version activation, upgraded stake and
+wallet readiness, propagation and finality measurements, and recovery evidence.
+Use the [validator runbook](validator-operations-runbook.md) and the
+[wallet guide](wallet-operations-guide.md) to collect evidence for the new
+release candidate before signoff.

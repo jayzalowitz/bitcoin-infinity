@@ -120,3 +120,36 @@ If integration fails in production-like environments:
 3. check backend readiness (`-28` patterns)
 4. validate wallet state transitions before sign/send calls
 5. compare behavior against matrix and error-code docs
+
+## Remote RPC over hybrid TLS 1.3
+
+Use the repository's [Caddyfile](../deploy/Caddyfile) with Caddy 2.11 or newer.
+Set `BTC_RPC_HOST` to the client-facing DNS name. Keep
+`BTC_RPC_ADDR=127.0.0.1:8332` and configure RPC cookies or `BTC_RPC_USER` and
+`BTC_RPC_PASS`. Leave `BTC_RPC_NOAUTH` unset. Limit access to the proxy listener
+with your network firewall or private network, especially for wallet RPCs.
+
+```sh
+BTC_RPC_HOST=rpc.example.com caddy validate --config deploy/Caddyfile --adapter caddyfile
+BTC_RPC_HOST=rpc.example.com caddy run --config deploy/Caddyfile --adapter caddyfile
+```
+
+Both endpoints must support `X25519MLKEM768`. Confirm the negotiated group
+with each client you intend to use. Use this command with OpenSSL 3.5 or newer.
+
+```sh
+openssl s_client -connect rpc.example.com:443 -servername rpc.example.com \
+  -tls1_3 -groups X25519MLKEM768 -verify_return_error -verify_hostname rpc.example.com -brief </dev/null
+```
+
+Keep `NEAR_RPC_URL=http://127.0.0.1:3030` when both services share a host.
+For separate hosts, run [Caddyfile.near-rpc](../deploy/Caddyfile.near-rpc) on the
+node host and [Caddyfile.near-client](../deploy/Caddyfile.near-client) as a second
+Caddy service on the adapter host. Pass `--adapter caddyfile` and set
+`NEAR_RPC_HOST` to the node's private DNS name on both hosts. The adapter uses
+`NEAR_RPC_URL=http://127.0.0.1:3031`. The node listens on loopback for HTTP and
+its TLS proxy should accept connections only from the adapter host. The client
+proxy verifies the node's certificate against the system trust store and
+requires the hybrid key exchange. For a private CA, install its root certificate
+on the adapter host and configure the origin proxy to present a certificate for `NEAR_RPC_HOST`. Hybrid TLS protects the transport. The chain
+verifies signatures on transactions independently.

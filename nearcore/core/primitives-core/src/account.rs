@@ -26,6 +26,7 @@ pub enum AccountVersion {
     #[default]
     V1,
     V2,
+    V3,
 }
 
 /// Per account information stored in the state.
@@ -39,6 +40,7 @@ pub enum AccountVersion {
 pub enum Account {
     V1(AccountV1),
     V2(AccountV2),
+    V3(AccountV3),
 }
 
 // Original representation of the account.
@@ -150,6 +152,12 @@ pub struct AccountV2 {
     contract: AccountContract,
 }
 
+#[derive(BorshSerialize, BorshDeserialize, PartialEq, Eq, Debug, Clone, ProtocolSchema)]
+pub struct AccountV3 {
+    account: AccountV2,
+    bitcoin_pq_key: CryptoHash,
+}
+
 impl Account {
     /// Max number of bytes an account can have in its state (excluding contract code)
     /// before it is infeasible to delete.
@@ -183,7 +191,7 @@ impl Account {
     pub fn amount(&self) -> Balance {
         match self {
             Self::V1(account) => account.amount,
-            Self::V2(account) => account.amount,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.amount,
         }
     }
 
@@ -191,7 +199,7 @@ impl Account {
     pub fn locked(&self) -> Balance {
         match self {
             Self::V1(account) => account.locked,
-            Self::V2(account) => account.locked,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.locked,
         }
     }
 
@@ -201,7 +209,9 @@ impl Account {
             Self::V1(account) => {
                 Cow::Owned(AccountContract::from_local_code_hash(account.code_hash))
             }
-            Self::V2(account) => Cow::Borrowed(&account.contract),
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
+                Cow::Borrowed(&account.contract)
+            }
         }
     }
 
@@ -209,7 +219,7 @@ impl Account {
     pub fn storage_usage(&self) -> StorageUsage {
         match self {
             Self::V1(account) => account.storage_usage,
-            Self::V2(account) => account.storage_usage,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.storage_usage,
         }
     }
 
@@ -218,45 +228,62 @@ impl Account {
         match self {
             Self::V1(_) => AccountVersion::V1,
             Self::V2(_) => AccountVersion::V2,
+            Self::V3(_) => AccountVersion::V3,
         }
     }
 
     #[inline]
     pub fn global_contract_hash(&self) -> Option<CryptoHash> {
         match self {
-            Self::V2(AccountV2 { contract: AccountContract::Global(hash), .. }) => Some(*hash),
-            Self::V1(_) | Self::V2(_) => None,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => match &account.contract {
+                AccountContract::Global(hash) => Some(*hash),
+                _ => None,
+            },
+            Self::V1(_) => None,
         }
     }
 
     #[inline]
     pub fn global_contract_account_id(&self) -> Option<&AccountId> {
         match self {
-            Self::V2(AccountV2 { contract: AccountContract::GlobalByAccount(account), .. }) => {
-                Some(account)
-            }
-            Self::V1(_) | Self::V2(_) => None,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => match &account.contract {
+                AccountContract::GlobalByAccount(id) => Some(id),
+                _ => None,
+            },
+            Self::V1(_) => None,
         }
     }
 
     #[inline]
     pub fn local_contract_hash(&self) -> Option<CryptoHash> {
+        self.contract().local_code()
+    }
+
+    pub fn bitcoin_pq_key(&self) -> Option<CryptoHash> {
         match self {
-            Self::V1(account) => {
-                AccountContract::from_local_code_hash(account.code_hash).local_code()
-            }
-            Self::V2(AccountV2 { contract: AccountContract::Local(hash), .. }) => Some(*hash),
-            Self::V2(AccountV2 { contract: AccountContract::None, .. })
-            | Self::V2(AccountV2 { contract: AccountContract::Global(_), .. })
-            | Self::V2(AccountV2 { contract: AccountContract::GlobalByAccount(_), .. }) => None,
+            Self::V3(account) => Some(account.bitcoin_pq_key),
+            _ => None,
         }
+    }
+
+    /// Restores or replaces the commitment. The caller accounts for any change in storage usage.
+    pub fn set_bitcoin_pq_key(&mut self, bitcoin_pq_key: CryptoHash) {
+        let account = match self {
+            Self::V1(account) => account.to_v2(),
+            Self::V2(account) => account.clone(),
+            Self::V3(account) => {
+                account.bitcoin_pq_key = bitcoin_pq_key;
+                return;
+            }
+        };
+        *self = Self::V3(AccountV3 { account, bitcoin_pq_key });
     }
 
     #[inline]
     pub fn set_amount(&mut self, amount: Balance) {
         match self {
             Self::V1(account) => account.amount = amount,
-            Self::V2(account) => account.amount = amount,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.amount = amount,
         }
     }
 
@@ -264,7 +291,7 @@ impl Account {
     pub fn set_locked(&mut self, locked: Balance) {
         match self {
             Self::V1(account) => account.locked = locked,
-            Self::V2(account) => account.locked = locked,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => account.locked = locked,
         }
     }
 
@@ -281,7 +308,7 @@ impl Account {
                     *self = Self::V2(account_v2);
                 }
             },
-            Self::V2(account) => {
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
                 account.contract = contract;
             }
         }
@@ -291,7 +318,9 @@ impl Account {
     pub fn set_storage_usage(&mut self, storage_usage: StorageUsage) {
         match self {
             Self::V1(account) => account.storage_usage = storage_usage,
-            Self::V2(account) => account.storage_usage = storage_usage,
+            Self::V2(account) | Self::V3(AccountV3 { account, .. }) => {
+                account.storage_usage = storage_usage
+            }
         }
     }
 }
@@ -313,6 +342,8 @@ struct SerdeAccount {
     global_contract_hash: Option<CryptoHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     global_contract_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bitcoin_pq_key: Option<CryptoHash>,
 }
 
 impl<'de> serde::Deserialize<'de> for Account {
@@ -337,6 +368,13 @@ impl<'de> serde::Deserialize<'de> for Account {
             ));
         }
 
+        if matches!(account_data.version, AccountVersion::V3)
+            != account_data.bitcoin_pq_key.is_some()
+        {
+            return Err(serde::de::Error::custom(
+                "Bitcoin ML-DSA commitment requires account version 3",
+            ));
+        }
         match account_data.version {
             AccountVersion::V1 => Ok(Account::V1(AccountV1 {
                 amount: account_data.amount,
@@ -344,7 +382,7 @@ impl<'de> serde::Deserialize<'de> for Account {
                 code_hash: account_data.code_hash,
                 storage_usage: account_data.storage_usage,
             })),
-            AccountVersion::V2 => {
+            AccountVersion::V2 | AccountVersion::V3 => {
                 let contract = match account_data.global_contract_account_id {
                     Some(account_id) => AccountContract::GlobalByAccount(account_id),
                     None => match account_data.global_contract_hash {
@@ -353,12 +391,16 @@ impl<'de> serde::Deserialize<'de> for Account {
                     },
                 };
 
-                Ok(Account::V2(AccountV2 {
+                let mut account = Account::V2(AccountV2 {
                     amount: account_data.amount,
                     locked: account_data.locked,
                     storage_usage: account_data.storage_usage,
                     contract,
-                }))
+                });
+                if let Some(key) = account_data.bitcoin_pq_key {
+                    account.set_bitcoin_pq_key(key);
+                }
+                Ok(account)
             }
         }
     }
@@ -379,6 +421,7 @@ impl serde::Serialize for Account {
             version,
             global_contract_hash: self.global_contract_hash(),
             global_contract_account_id: self.global_contract_account_id().cloned(),
+            bitcoin_pq_key: self.bitcoin_pq_key(),
         };
         repr.serialize(serializer)
     }
@@ -401,6 +444,7 @@ impl schemars::JsonSchema for Account {
 enum BorshVersionedAccount {
     // V1 is not included since it is serialized directly without being wrapped in enum
     V2(AccountV2) = 0,
+    V3(AccountV3) = 1,
 }
 
 impl BorshDeserialize for Account {
@@ -412,6 +456,7 @@ impl BorshDeserialize for Account {
             let versioned_account = BorshVersionedAccount::deserialize_reader(rd)?;
             let account = match versioned_account {
                 BorshVersionedAccount::V2(account_v2) => Account::V2(account_v2),
+                BorshVersionedAccount::V3(account_v3) => Account::V3(account_v3),
             };
             Ok(account)
         } else {
@@ -435,6 +480,7 @@ impl BorshSerialize for Account {
         let versioned_account = match self {
             Account::V1(account_v1) => return account_v1.serialize(writer),
             Account::V2(account_v2) => BorshVersionedAccount::V2(account_v2.clone()),
+            Account::V3(account_v3) => BorshVersionedAccount::V3(account_v3.clone()),
         };
         let sentinel = Account::SERIALIZATION_SENTINEL;
         BorshSerialize::serialize(&sentinel, writer)?;
@@ -643,6 +689,7 @@ mod tests {
             version: AccountVersion::V2,
             global_contract_hash,
             global_contract_account_id,
+            bitcoin_pq_key: None,
         }
     }
 
@@ -664,6 +711,7 @@ mod tests {
             version: AccountVersion::V1,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         };
         let actual_serde_repr: SerdeAccount = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(actual_serde_repr, expected_serde_repr);
@@ -714,12 +762,25 @@ mod tests {
             version: AccountVersion::V2,
             global_contract_hash: None,
             global_contract_account_id: None,
+            bitcoin_pq_key: None,
         };
         let actual_serde_repr: SerdeAccount = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(actual_serde_repr, expected_serde_repr);
 
         let deserialized_account: Account = serde_json::from_str(&serialized_account).unwrap();
         assert_eq!(deserialized_account, account);
+    }
+
+    #[test]
+    fn test_bitcoin_commitment_survives_account_serialization() {
+        let mut account =
+            Account::new(Balance::from_near(1), Balance::ZERO, AccountContract::None, 100);
+        account.set_bitcoin_pq_key(CryptoHash::hash_bytes(b"key"));
+        let bytes = borsh::to_vec(&account).unwrap();
+        assert_eq!(borsh::from_slice::<Account>(&bytes).unwrap(), account);
+        let json = serde_json::to_string(&account).unwrap();
+        assert_eq!(serde_json::from_str::<Account>(&json).unwrap(), account);
+        assert!(serde_json::from_str::<Account>(&json.replace("V3", "V1")).is_err());
     }
 
     #[test]

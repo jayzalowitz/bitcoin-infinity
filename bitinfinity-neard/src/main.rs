@@ -62,6 +62,16 @@ enum Commands {
         home: PathBuf,
     },
 
+    /// Create a new hybrid validator key file for a scheduled rotation
+    GenerateHybridValidatorKey {
+        /// Validator account ID
+        #[arg(long)]
+        account_id: near_account_id::AccountId,
+        /// New key file path (must not already exist)
+        #[arg(long)]
+        output: PathBuf,
+    },
+
     /// Generate ed25519 key files for the node
     Keygen {
         /// Home directory for node data
@@ -104,6 +114,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         Commands::Config { home } => {
             cmd_config(&expand_home(&home))?;
+        }
+
+        Commands::GenerateHybridValidatorKey { account_id, output } => {
+            let key = keys::generate_hybrid_validator_key_file(account_id.as_ref());
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(expand_home(&output))?;
+            serde_json::to_writer_pretty(file, &key)?;
+            println!("{}", key.public_key);
         }
 
         Commands::Keygen { home, account_id } => {

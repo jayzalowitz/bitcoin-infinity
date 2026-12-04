@@ -4,12 +4,14 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use ed25519_dalek::ed25519::signature::{Signer, Verifier};
 use primitive_types::U256;
 use secp256k1::Message;
+use sha2::{Digest, Sha512};
 use std::convert::AsRef;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::io::{Error, ErrorKind, Read, Write};
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use zeroize::Zeroizing;
 
 pub static SECP256K1: LazyLock<secp256k1::Secp256k1<secp256k1::All>> =
     LazyLock::new(secp256k1::Secp256k1::new);
@@ -19,6 +21,7 @@ pub static SECP256K1: LazyLock<secp256k1::Secp256k1<secp256k1::All>> =
 pub enum KeyType {
     ED25519 = 0,
     SECP256K1 = 1,
+    Ed25519MlDsa65 = bitinfinity_pq::VALIDATOR_KEY_TAG as isize,
 }
 
 impl Display for KeyType {
@@ -26,6 +29,7 @@ impl Display for KeyType {
         f.write_str(match self {
             KeyType::ED25519 => "ed25519",
             KeyType::SECP256K1 => "secp256k1",
+            KeyType::Ed25519MlDsa65 => bitinfinity_pq::VALIDATOR_KEY_TYPE,
         })
     }
 }
@@ -38,6 +42,7 @@ impl FromStr for KeyType {
         match lowercase_key_type.as_str() {
             "ed25519" => Ok(KeyType::ED25519),
             "secp256k1" => Ok(KeyType::SECP256K1),
+            bitinfinity_pq::VALIDATOR_KEY_TYPE => Ok(KeyType::Ed25519MlDsa65),
             _ => Err(Self::Err::UnknownKeyType { unknown_key_type: lowercase_key_type }),
         }
     }
@@ -50,6 +55,7 @@ impl TryFrom<u8> for KeyType {
         match value {
             0 => Ok(KeyType::ED25519),
             1 => Ok(KeyType::SECP256K1),
+            bitinfinity_pq::VALIDATOR_KEY_TAG => Ok(KeyType::Ed25519MlDsa65),
             unknown_key_type => {
                 Err(Self::Error::UnknownKeyType { unknown_key_type: unknown_key_type.to_string() })
             }
@@ -116,6 +122,37 @@ impl std::fmt::Debug for ED25519PublicKey {
     }
 }
 
+const HYBRID_PUBLIC_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH + bitinfinity_pq::PUBLIC_KEY_LEN;
+const HYBRID_SIGNATURE_LEN: usize = ed25519_dalek::SIGNATURE_LENGTH + bitinfinity_pq::SIGNATURE_LEN;
+const HYBRID_SECRET_LEN: usize = ed25519_dalek::KEYPAIR_LENGTH + bitinfinity_pq::SEED_LEN;
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd, ProtocolSchema)]
+#[cfg_attr(test, derive(bolero::TypeGenerator))]
+pub struct HybridPublicKey(Box<[u8; HYBRID_PUBLIC_LEN]>);
+
+impl TryFrom<&[u8]> for HybridPublicKey {
+    type Error = crate::errors::ParseKeyError;
+
+    fn try_from(data: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; HYBRID_PUBLIC_LEN]>::try_from(data).map(|key| Self(Box::new(key))).map_err(|_| {
+            Self::Error::InvalidLength {
+                expected_length: HYBRID_PUBLIC_LEN,
+                received_length: data.len(),
+            }
+        })
+    }
+}
+
+impl HybridPublicKey {
+    fn digest(&self, data: &[u8]) -> [u8; 64] {
+        let mut hash = Sha512::new();
+        hash.update(bitinfinity_pq::VALIDATOR_CONTEXT);
+        hash.update(self.0.as_ref());
+        hash.update(data);
+        hash.finalize().into()
+    }
+}
+
 /// Public key container supporting different curves.
 #[derive(Clone, PartialEq, PartialOrd, Ord, Eq, ProtocolSchema)]
 #[cfg_attr(test, derive(bolero::TypeGenerator))]
@@ -124,16 +161,17 @@ pub enum PublicKey {
     ED25519(ED25519PublicKey),
     /// 512 bit elliptic curve based public-key used in Bitcoin's public-key cryptography.
     SECP256K1(Secp256K1PublicKey),
+    Ed25519MlDsa65(HybridPublicKey),
 }
 
 impl PublicKey {
     // `is_empty` always returns false, so there is no point in adding it
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
-        const ED25519_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH + 1;
         match self {
-            Self::ED25519(_) => ED25519_LEN,
+            Self::ED25519(_) => ed25519_dalek::PUBLIC_KEY_LENGTH + 1,
             Self::SECP256K1(_) => 65,
+            Self::Ed25519MlDsa65(_) => HYBRID_PUBLIC_LEN + 1,
         }
     }
 
@@ -143,6 +181,9 @@ impl PublicKey {
                 PublicKey::ED25519(ED25519PublicKey([0u8; ed25519_dalek::PUBLIC_KEY_LENGTH]))
             }
             KeyType::SECP256K1 => PublicKey::SECP256K1(Secp256K1PublicKey([0u8; 64])),
+            KeyType::Ed25519MlDsa65 => {
+                PublicKey::Ed25519MlDsa65(HybridPublicKey(Box::new([0; HYBRID_PUBLIC_LEN])))
+            }
         }
     }
 
@@ -150,6 +191,7 @@ impl PublicKey {
         match self {
             Self::ED25519(_) => KeyType::ED25519,
             Self::SECP256K1(_) => KeyType::SECP256K1,
+            Self::Ed25519MlDsa65(_) => KeyType::Ed25519MlDsa65,
         }
     }
 
@@ -157,48 +199,49 @@ impl PublicKey {
         match self {
             Self::ED25519(key) => key.as_ref(),
             Self::SECP256K1(key) => key.as_ref(),
+            Self::Ed25519MlDsa65(key) => key.0.as_ref(),
         }
     }
 
     pub fn unwrap_as_ed25519(&self) -> &ED25519PublicKey {
         match self {
             Self::ED25519(key) => key,
-            Self::SECP256K1(_) => panic!(),
+            _ => panic!("expected an Ed25519 key"),
         }
     }
 
     pub fn unwrap_as_secp256k1(&self) -> &Secp256K1PublicKey {
         match self {
             Self::SECP256K1(key) => key,
-            Self::ED25519(_) => panic!(),
+            _ => panic!("expected a secp256k1 key"),
+        }
+    }
+
+    pub fn ed25519_for_vrf(&self) -> Option<ED25519PublicKey> {
+        match self {
+            Self::ED25519(key) => Some(key.clone()),
+            Self::Ed25519MlDsa65(key) => Some(ED25519PublicKey(key.0[..32].try_into().unwrap())),
+            Self::SECP256K1(_) => None,
         }
     }
 }
 
-// This `Hash` implementation is safe since it retains the property
-// `k1 == k2 ⇒ hash(k1) == hash(k2)`.
 impl Hash for PublicKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            PublicKey::ED25519(public_key) => {
-                state.write_u8(0u8);
-                state.write(&public_key.0);
-            }
-            PublicKey::SECP256K1(public_key) => {
-                state.write_u8(1u8);
-                state.write(&public_key.0);
-            }
-        }
+        state.write_u8(self.key_type() as u8);
+        state.write(self.key_data());
     }
 }
 
 impl Display for PublicKey {
     fn fmt(&self, fmt: &mut Formatter) -> std::fmt::Result {
-        let (key_type, key_data) = match self {
-            PublicKey::ED25519(public_key) => (KeyType::ED25519, &public_key.0[..]),
-            PublicKey::SECP256K1(public_key) => (KeyType::SECP256K1, &public_key.0[..]),
-        };
-        write!(fmt, "{}:{}", key_type, Bs58(key_data))
+        let key_type = self.key_type();
+        let data = self.key_data();
+        if matches!(key_type, KeyType::Ed25519MlDsa65) {
+            write!(fmt, "{}:{}", key_type, hex::encode(data))
+        } else {
+            write!(fmt, "{}:{}", key_type, Bs58(data))
+        }
     }
 }
 
@@ -210,17 +253,8 @@ impl Debug for PublicKey {
 
 impl BorshSerialize for PublicKey {
     fn serialize<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        match self {
-            PublicKey::ED25519(public_key) => {
-                BorshSerialize::serialize(&0u8, writer)?;
-                writer.write_all(&public_key.0)?;
-            }
-            PublicKey::SECP256K1(public_key) => {
-                BorshSerialize::serialize(&1u8, writer)?;
-                writer.write_all(&public_key.0)?;
-            }
-        }
-        Ok(())
+        BorshSerialize::serialize(&(self.key_type() as u8), writer)?;
+        writer.write_all(self.key_data())
     }
 }
 
@@ -233,6 +267,9 @@ impl BorshDeserialize for PublicKey {
                 Ok(PublicKey::ED25519(ED25519PublicKey(BorshDeserialize::deserialize_reader(rd)?)))
             }
             KeyType::SECP256K1 => Ok(PublicKey::SECP256K1(Secp256K1PublicKey(
+                BorshDeserialize::deserialize_reader(rd)?,
+            ))),
+            KeyType::Ed25519MlDsa65 => Ok(PublicKey::Ed25519MlDsa65(HybridPublicKey(
                 BorshDeserialize::deserialize_reader(rd)?,
             ))),
         }
@@ -270,6 +307,10 @@ impl FromStr for PublicKey {
         Ok(match key_type {
             KeyType::ED25519 => Self::ED25519(ED25519PublicKey(decode_bs58(key_data)?)),
             KeyType::SECP256K1 => Self::SECP256K1(Secp256K1PublicKey(decode_bs58(key_data)?)),
+            KeyType::Ed25519MlDsa65 => Self::Ed25519MlDsa65(HybridPublicKey(Box::new(
+                decode_hybrid_hex(key_data)
+                    .map_err(|error_message| Self::Err::InvalidData { error_message })?,
+            ))),
         })
     }
 }
@@ -315,18 +356,67 @@ impl std::fmt::Debug for ED25519SecretKey {
     }
 }
 
+pub struct HybridSecretKey {
+    ed25519: ED25519SecretKey,
+    seed: Zeroizing<[u8; bitinfinity_pq::SEED_LEN]>,
+    signing_key: bitinfinity_pq::SigningKey,
+    public_key: HybridPublicKey,
+}
+
+impl HybridSecretKey {
+    pub(crate) fn new(
+        ed25519: ed25519_dalek::SigningKey,
+        seed: [u8; bitinfinity_pq::SEED_LEN],
+    ) -> Self {
+        let seed = Zeroizing::new(seed);
+        let signing_key = bitinfinity_pq::SigningKey::from_seed(&seed);
+        let mut public = Box::new([0; HYBRID_PUBLIC_LEN]);
+        public[..32].copy_from_slice(&ed25519.verifying_key().to_bytes());
+        public[32..].copy_from_slice(&signing_key.public_key());
+        Self {
+            ed25519: ED25519SecretKey(ed25519.to_keypair_bytes()),
+            seed,
+            signing_key,
+            public_key: HybridPublicKey(public),
+        }
+    }
+}
+
+impl PartialEq for HybridSecretKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.ed25519 == other.ed25519 && self.seed[..] == other.seed[..]
+    }
+}
+
+impl Eq for HybridSecretKey {}
+
+impl Debug for HybridSecretKey {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HybridSecretKey(REDACTED)")
+    }
+}
+
 /// Secret key container supporting different curves.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum SecretKey {
     ED25519(ED25519SecretKey),
     SECP256K1(secp256k1::SecretKey),
+    Ed25519MlDsa65(Arc<HybridSecretKey>),
 }
 
 impl SecretKey {
+    pub fn from_hybrid_seeds(ed25519: &[u8; 32], pq: [u8; 32]) -> Self {
+        Self::Ed25519MlDsa65(Arc::new(HybridSecretKey::new(
+            ed25519_dalek::SigningKey::from_bytes(ed25519),
+            pq,
+        )))
+    }
+
     pub fn key_type(&self) -> KeyType {
         match self {
             SecretKey::ED25519(_) => KeyType::ED25519,
             SecretKey::SECP256K1(_) => KeyType::SECP256K1,
+            SecretKey::Ed25519MlDsa65(_) => KeyType::Ed25519MlDsa65,
         }
     }
 
@@ -340,6 +430,13 @@ impl SecretKey {
                 SecretKey::ED25519(ED25519SecretKey(keypair.to_keypair_bytes()))
             }
             KeyType::SECP256K1 => SecretKey::SECP256K1(secp256k1::SecretKey::new(&mut OsRng)),
+            KeyType::Ed25519MlDsa65 => {
+                use secp256k1::rand::RngCore;
+                let ed25519 = ed25519_dalek::SigningKey::generate(&mut OsRng);
+                let mut seed = Zeroizing::new([0; bitinfinity_pq::SEED_LEN]);
+                OsRng.fill_bytes(&mut *seed);
+                Self::Ed25519MlDsa65(Arc::new(HybridSecretKey::new(ed25519, *seed)))
+            }
         }
     }
 
@@ -361,6 +458,19 @@ impl SecretKey {
                 buf[64] = rec_id.to_i32() as u8;
                 Signature::SECP256K1(Secp256K1Signature(buf))
             }
+            SecretKey::Ed25519MlDsa65(secret) => {
+                let digest = secret.public_key.digest(data);
+                let ed25519 =
+                    ed25519_dalek::SigningKey::from_keypair_bytes(&secret.ed25519.0).unwrap();
+                let pq = secret
+                    .signing_key
+                    .sign(&digest, bitinfinity_pq::VALIDATOR_CONTEXT)
+                    .expect("validator ML-DSA signing failed");
+                let mut signature = Box::new([0; HYBRID_SIGNATURE_LEN]);
+                signature[..64].copy_from_slice(&ed25519.sign(&digest).to_bytes());
+                signature[64..].copy_from_slice(&pq);
+                Signature::Ed25519MlDsa65(signature)
+            }
         }
     }
 
@@ -376,6 +486,9 @@ impl SecretKey {
                 public_key.0.copy_from_slice(&serialized[1..65]);
                 PublicKey::SECP256K1(public_key)
             }
+            SecretKey::Ed25519MlDsa65(secret) => {
+                PublicKey::Ed25519MlDsa65(secret.public_key.clone())
+            }
         }
     }
 
@@ -383,6 +496,7 @@ impl SecretKey {
         match self {
             SecretKey::ED25519(key) => key,
             SecretKey::SECP256K1(_) => panic!(),
+            SecretKey::Ed25519MlDsa65(secret) => &secret.ed25519,
         }
     }
 }
@@ -392,6 +506,15 @@ impl std::fmt::Display for SecretKey {
         let (key_type, key_data) = match self {
             SecretKey::ED25519(secret_key) => (KeyType::ED25519, &secret_key.0[..]),
             SecretKey::SECP256K1(secret_key) => (KeyType::SECP256K1, &secret_key[..]),
+            SecretKey::Ed25519MlDsa65(secret) => {
+                return write!(
+                    f,
+                    "{}:{}{}",
+                    KeyType::Ed25519MlDsa65,
+                    Zeroizing::new(hex::encode(secret.ed25519.0)).as_str(),
+                    Zeroizing::new(hex::encode(&secret.seed[..])).as_str()
+                );
+            }
         };
         write!(f, "{}:{}", key_type, Bs58(key_data))
     }
@@ -409,6 +532,19 @@ impl FromStr for SecretKey {
                 let sk = secp256k1::SecretKey::from_slice(&data)
                     .map_err(|err| Self::Err::InvalidData { error_message: err.to_string() })?;
                 Self::SECP256K1(sk)
+            }
+            KeyType::Ed25519MlDsa65 => {
+                let bytes = Zeroizing::new(
+                    decode_hybrid_hex::<HYBRID_SECRET_LEN>(key_data)
+                        .map_err(|error_message| Self::Err::InvalidData { error_message })?,
+                );
+                let ed25519 =
+                    ed25519_dalek::SigningKey::from_keypair_bytes(bytes[..64].try_into().unwrap())
+                        .map_err(|err| Self::Err::InvalidData { error_message: err.to_string() })?;
+                Self::Ed25519MlDsa65(Arc::new(HybridSecretKey::new(
+                    ed25519,
+                    bytes[64..].try_into().unwrap(),
+                )))
             }
         })
     }
@@ -521,6 +657,7 @@ impl Debug for Secp256K1Signature {
 pub enum Signature {
     ED25519(ed25519_dalek::Signature),
     SECP256K1(Secp256K1Signature),
+    Ed25519MlDsa65(Box<[u8; HYBRID_SIGNATURE_LEN]>),
 }
 
 // This `Hash` implementation is safe since it retains the property
@@ -530,6 +667,7 @@ impl Hash for Signature {
         match self {
             Signature::ED25519(sig) => sig.to_bytes().hash(state),
             Signature::SECP256K1(sig) => sig.hash(state),
+            Signature::Ed25519MlDsa65(sig) => sig.hash(state),
         };
     }
 }
@@ -555,6 +693,12 @@ impl Signature {
                     },
                 )?))
             }
+            KeyType::Ed25519MlDsa65 => <[u8; HYBRID_SIGNATURE_LEN]>::try_from(signature_data)
+                .map(|sig| Self::Ed25519MlDsa65(Box::new(sig)))
+                .map_err(|_| crate::errors::ParseSignatureError::InvalidLength {
+                    expected_length: HYBRID_SIGNATURE_LEN,
+                    received_length: signature_data.len(),
+                }),
         }
     }
 
@@ -599,6 +743,23 @@ impl Signature {
                 };
                 SECP256K1.verify_ecdsa(&message, &sig, &pub_key).is_ok()
             }
+            (Signature::Ed25519MlDsa65(signature), PublicKey::Ed25519MlDsa65(key)) => {
+                let Ok(ed25519) =
+                    ed25519_dalek::VerifyingKey::from_bytes(key.0[..32].try_into().unwrap())
+                else {
+                    return false;
+                };
+                let ed25519_sig =
+                    ed25519_dalek::Signature::from_bytes(signature[..64].try_into().unwrap());
+                let digest = key.digest(data);
+                ed25519.verify_strict(&digest, &ed25519_sig).is_ok()
+                    && bitinfinity_pq::verify(
+                        key.0[32..].try_into().unwrap(),
+                        &digest,
+                        signature[64..].try_into().unwrap(),
+                        bitinfinity_pq::VALIDATOR_CONTEXT,
+                    )
+            }
             _ => false,
         }
     }
@@ -607,6 +768,7 @@ impl Signature {
         match self {
             Signature::ED25519(_) => KeyType::ED25519,
             Signature::SECP256K1(_) => KeyType::SECP256K1,
+            Signature::Ed25519MlDsa65(_) => KeyType::Ed25519MlDsa65,
         }
     }
 }
@@ -627,6 +789,10 @@ impl BorshSerialize for Signature {
             Signature::SECP256K1(signature) => {
                 BorshSerialize::serialize(&1u8, writer)?;
                 writer.write_all(&signature.0)?;
+            }
+            Signature::Ed25519MlDsa65(signature) => {
+                BorshSerialize::serialize(&(KeyType::Ed25519MlDsa65 as u8), writer)?;
+                writer.write_all(signature.as_ref())?;
             }
         }
         Ok(())
@@ -654,6 +820,9 @@ impl BorshDeserialize for Signature {
                 let array: [u8; 65] = BorshDeserialize::deserialize_reader(rd)?;
                 Ok(Signature::SECP256K1(Secp256K1Signature(array)))
             }
+            KeyType::Ed25519MlDsa65 => {
+                Ok(Signature::Ed25519MlDsa65(BorshDeserialize::deserialize_reader(rd)?))
+            }
         }
     }
 }
@@ -667,6 +836,14 @@ impl Display for Signature {
                 (KeyType::ED25519, &buf[..])
             }
             Signature::SECP256K1(signature) => (KeyType::SECP256K1, &signature.0[..]),
+            Signature::Ed25519MlDsa65(signature) => {
+                return write!(
+                    f,
+                    "{}:{}",
+                    KeyType::Ed25519MlDsa65,
+                    hex::encode(signature.as_ref())
+                );
+            }
         };
         write!(f, "{}:{}", key_type, Bs58(&key_data))
     }
@@ -702,6 +879,10 @@ impl FromStr for Signature {
                 Signature::ED25519(sig)
             }
             KeyType::SECP256K1 => Signature::SECP256K1(Secp256K1Signature(decode_bs58(sig_data)?)),
+            KeyType::Ed25519MlDsa65 => Self::Ed25519MlDsa65(Box::new(
+                decode_hybrid_hex(sig_data)
+                    .map_err(|error_message| Self::Err::InvalidData { error_message })?,
+            )),
         })
     }
 }
@@ -727,6 +908,12 @@ impl schemars::JsonSchema for Signature {
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         String::json_schema(generator)
     }
+}
+
+fn decode_hybrid_hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    hex::decode_to_slice(value, &mut bytes).map_err(|err| err.to_string())?;
+    Ok(bytes)
 }
 
 /// Helper struct which provides Display implementation for bytes slice
@@ -830,10 +1017,42 @@ mod tests {
                     KeyType::SECP256K1 => {
                         Signature::from_parts(KeyType::SECP256K1, &sign[..65]).unwrap()
                     }
+                    KeyType::Ed25519MlDsa65 => {
+                        let mut expanded = [0; super::HYBRID_SIGNATURE_LEN];
+                        expanded[..65].copy_from_slice(sign);
+                        Signature::from_parts(*key_type, &expanded).unwrap()
+                    }
                 };
                 let _ = signature.verify(&data, &public_key);
             },
         );
+    }
+
+    #[test]
+    fn hybrid_validator_signature_round_trips_and_requires_both_algorithms() {
+        let key = SecretKey::from_hybrid_seeds(&[13; 32], [29; 32]);
+        let public = key.public_key();
+        let message = b"validator message";
+        let signature = key.sign(message);
+        let recovered_public: PublicKey =
+            borsh::from_slice(&borsh::to_vec(&public).unwrap()).unwrap();
+        let recovered_signature: Signature =
+            borsh::from_slice(&borsh::to_vec(&signature).unwrap()).unwrap();
+        assert!(recovered_signature.verify(message, &recovered_public));
+        assert!(!recovered_signature.verify(b"different validator message", &public));
+        assert_eq!(key, key.to_string().parse().unwrap());
+        assert_eq!(public, public.to_string().parse().unwrap());
+        assert_eq!(signature, signature.to_string().parse().unwrap());
+
+        let ed25519 = SecretKey::ED25519(key.unwrap_as_ed25519().clone());
+        assert!(!ed25519.sign(message).verify(message, &public));
+        assert!(!signature.verify(message, &ed25519.public_key()));
+        let Signature::Ed25519MlDsa65(encoded) = signature else { panic!("expected hybrid") };
+        for offset in [0, 64] {
+            let mut corrupt = encoded.clone();
+            corrupt[offset] ^= 1;
+            assert!(!Signature::Ed25519MlDsa65(corrupt).verify(message, &public));
+        }
     }
 
     #[test]

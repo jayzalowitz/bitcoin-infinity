@@ -330,6 +330,8 @@ pub enum ProtocolFeature {
     Wasmtime,
     /// Require original-owner authorization for Patoshi operations.
     PatoshiOwnerAuthorization,
+    /// Bitcoin account authorization and hybrid validator signatures.
+    BitcoinPostQuantum,
     #[deprecated]
     _DeprecatedSaturatingFloatToInt,
     #[deprecated]
@@ -476,6 +478,7 @@ impl ProtocolFeature {
             | ProtocolFeature::YieldResumeImprovements => 83,
             ProtocolFeature::Wasmtime => 84,
             ProtocolFeature::PatoshiOwnerAuthorization => 85,
+            ProtocolFeature::BitcoinPostQuantum => 86,
 
             // Nightly features:
             ProtocolFeature::FixContractLoadingCost => 129,
@@ -508,7 +511,7 @@ pub const PROD_GENESIS_PROTOCOL_VERSION: ProtocolVersion = 29;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: ProtocolVersion = 80;
 
 /// Current protocol version with all stable features.
-const STABLE_PROTOCOL_VERSION: ProtocolVersion = 85;
+const STABLE_PROTOCOL_VERSION: ProtocolVersion = 86;
 
 // On nightly, pick big enough version to support all features.
 const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 149;

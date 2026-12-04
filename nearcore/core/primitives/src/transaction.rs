@@ -7,8 +7,10 @@ use crate::hash::{CryptoHash, hash};
 use crate::merkle::MerklePath;
 use crate::profile_data_v3::ProfileDataV3;
 use crate::types::{AccountId, Balance, Gas, Nonce};
+use bitinfinity_pq::BITCOIN_TX_VERSION;
+pub use bitinfinity_pq::BitcoinAuthorization;
 use borsh::{BorshDeserialize, BorshSerialize};
-use near_crypto::{PublicKey, Signature};
+use near_crypto::{KeyType, PublicKey, Signature};
 use near_fmt::{AbbrBytes, Slice};
 use near_parameters::RuntimeConfig;
 use near_primitives_core::serialize::{from_base64, to_base64};
@@ -109,54 +111,72 @@ impl Transaction {
 pub enum Transaction {
     V0(TransactionV0),
     V1(TransactionV1),
+    V2(TransactionV0, Box<BitcoinAuthorization>),
 }
 
 impl Transaction {
+    pub fn bitcoin_authorization(&self) -> Option<&BitcoinAuthorization> {
+        match self {
+            Self::V2(_, authorization) => Some(authorization),
+            _ => None,
+        }
+    }
+
+    fn verify_bitcoin_authorization(&self) -> bool {
+        match self {
+            Self::V2(tx, authorization) => {
+                let body = borsh::to_vec(tx).expect("serialize Bitcoin transaction body");
+                authorization.verify(&body)
+            }
+            _ => true,
+        }
+    }
+
     pub fn signer_id(&self) -> &AccountId {
         match self {
-            Transaction::V0(tx) => &tx.signer_id,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.signer_id,
             Transaction::V1(tx) => &tx.signer_id,
         }
     }
 
     pub fn receiver_id(&self) -> &AccountId {
         match self {
-            Transaction::V0(tx) => &tx.receiver_id,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.receiver_id,
             Transaction::V1(tx) => &tx.receiver_id,
         }
     }
 
     pub fn public_key(&self) -> &PublicKey {
         match self {
-            Transaction::V0(tx) => &tx.public_key,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.public_key,
             Transaction::V1(tx) => &tx.public_key,
         }
     }
 
     pub fn nonce(&self) -> TransactionNonce {
         match self {
-            Transaction::V0(tx) => TransactionNonce::from_nonce(tx.nonce),
+            Transaction::V0(tx) | Transaction::V2(tx, _) => TransactionNonce::from_nonce(tx.nonce),
             Transaction::V1(tx) => tx.nonce,
         }
     }
 
     pub fn actions(&self) -> &[Action] {
         match self {
-            Transaction::V0(tx) => &tx.actions,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.actions,
             Transaction::V1(tx) => &tx.actions,
         }
     }
 
     pub fn take_actions(self) -> Vec<Action> {
         match self {
-            Transaction::V0(tx) => tx.actions,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => tx.actions,
             Transaction::V1(tx) => tx.actions,
         }
     }
 
     pub fn block_hash(&self) -> &CryptoHash {
         match self {
-            Transaction::V0(tx) => &tx.block_hash,
+            Transaction::V0(tx) | Transaction::V2(tx, _) => &tx.block_hash,
             Transaction::V1(tx) => &tx.block_hash,
         }
     }
@@ -169,6 +189,11 @@ impl BorshSerialize for Transaction {
             Transaction::V1(tx) => {
                 BorshSerialize::serialize(&1_u8, writer)?;
                 tx.serialize(writer)?;
+            }
+            Transaction::V2(tx, authorization) => {
+                BorshSerialize::serialize(&BITCOIN_TX_VERSION, writer)?;
+                tx.serialize(writer)?;
+                authorization.serialize(writer)?;
             }
         }
         Ok(())
@@ -212,21 +237,26 @@ impl BorshDeserialize for Transaction {
             .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))
         };
 
-        if u2 == 0 {
-            let signer_id = read_signer_id([u1, u2, u3, u4], reader)?;
+        if u2 == 0 || u1 == BITCOIN_TX_VERSION {
+            let (version, signer_len) = if u2 == 0 {
+                (0, [u1, u2, u3, u4])
+            } else {
+                (BITCOIN_TX_VERSION, [u2, u3, u4, u8::deserialize_reader(reader)?])
+            };
+            let signer_id = read_signer_id(signer_len, reader)?;
             let public_key = PublicKey::deserialize_reader(reader)?;
             let nonce = Nonce::deserialize_reader(reader)?;
             let receiver_id = AccountId::deserialize_reader(reader)?;
             let block_hash = CryptoHash::deserialize_reader(reader)?;
             let actions = Vec::<Action>::deserialize_reader(reader)?;
-            Ok(Transaction::V0(TransactionV0 {
-                signer_id,
-                public_key,
-                nonce,
-                receiver_id,
-                block_hash,
-                actions,
-            }))
+            let body =
+                TransactionV0 { signer_id, public_key, nonce, receiver_id, block_hash, actions };
+            if version == BITCOIN_TX_VERSION {
+                let authorization = BitcoinAuthorization::deserialize_reader(reader)?;
+                Ok(Transaction::V2(body, Box::new(authorization)))
+            } else {
+                Ok(Transaction::V0(body))
+            }
         } else {
             let u5 = u8::deserialize_reader(reader)?;
             let signer_id = read_signer_id([u2, u3, u4, u5], reader)?;
@@ -269,6 +299,7 @@ impl ValidatedTransaction {
         if !signed_tx
             .signature
             .verify(signed_tx.get_hash().as_ref(), signed_tx.transaction.public_key())
+            || !signed_tx.transaction.verify_bitcoin_authorization()
         {
             return Err((InvalidTxError::InvalidSignature, signed_tx));
         }
@@ -286,6 +317,23 @@ impl ValidatedTransaction {
             && matches!(signed_tx.transaction, Transaction::V1(_))
         {
             return Err(InvalidTxError::InvalidTransactionVersion);
+        }
+        if matches!(signed_tx.transaction.public_key().key_type(), KeyType::Ed25519MlDsa65)
+            && !ProtocolFeature::BitcoinPostQuantum.enabled(protocol_version)
+        {
+            return Err(InvalidTxError::InvalidTransactionVersion);
+        }
+        if let Transaction::V2(body, _) = &signed_tx.transaction {
+            use near_primitives_core::account::id::AccountType;
+            if !ProtocolFeature::BitcoinPostQuantum.enabled(protocol_version)
+                || body.signer_id.get_account_type() != AccountType::BtcImplicitAccount
+                || !matches!(
+                    (&body.public_key, &signed_tx.signature),
+                    (PublicKey::SECP256K1(_), Signature::SECP256K1(_))
+                )
+            {
+                return Err(InvalidTxError::InvalidTransactionVersion);
+            }
         }
         let tx_size = signed_tx.get_size();
         let max_tx_size = config.wasm_config.limit_config.max_transaction_size;
@@ -664,7 +712,8 @@ pub fn verify_transaction_signature(
 ) -> bool {
     let hash = transaction.get_hash();
     let hash = hash.as_ref();
-    public_keys.iter().any(|key| transaction.signature.verify(hash, key))
+    transaction.transaction.verify_bitcoin_authorization()
+        && public_keys.iter().any(|key| transaction.signature.verify(hash, key))
 }
 
 /// A more compact struct, just for storage.

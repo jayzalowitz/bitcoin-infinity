@@ -681,45 +681,53 @@ impl RuntimeAdapter for NightshadeRuntime {
             .account_id_to_shard_uid(validated_tx.to_signed_tx().transaction.signer_id());
         let trie = self.tries.get_trie_for_shard(shard_uid, state_root);
 
-        let signer_and_access_key = get_signer_and_access_key(&trie, &validated_tx).or_else(|err| {
-            if !matches!(
-                err,
-                InvalidTxError::InvalidAccessKeyError(near_primitives::errors::InvalidAccessKeyError::AccessKeyNotFound { .. })
-            ) {
-                return Err(err);
-            }
+        let signer_and_access_key =
+            get_signer_and_access_key(&trie, &validated_tx).or_else(|err| {
+                if !matches!(
+                    err,
+                    InvalidTxError::InvalidAccessKeyError(
+                        near_primitives::errors::InvalidAccessKeyError::AccessKeyNotFound { .. }
+                    )
+                ) {
+                    return Err(err);
+                }
 
-            let signer_id = tx.signer_id();
-            if !bitcoin_tx::is_bitcoin_address(signer_id) {
-                return Err(err);
-            }
+                let signer_id = tx.signer_id();
+                if !bitcoin_tx::is_bitcoin_address(signer_id) {
+                    return Err(err);
+                }
 
-            let tx_hash = validated_tx.get_hash();
-            let signature = &validated_tx.to_signed_tx().signature;
-            let (recovered_public_key, _) = bitcoin_tx::recover_secp256k1_signature(
-                tx_hash.as_ref(),
-                signature,
-            )
-            .map_err(|_| InvalidTxError::InvalidSignature)?;
+                let tx_hash = validated_tx.get_hash();
+                let signature = &validated_tx.to_signed_tx().signature;
+                let (recovered_public_key, _) =
+                    bitcoin_tx::recover_secp256k1_signature(tx_hash.as_ref(), signature)
+                        .map_err(|_| InvalidTxError::InvalidSignature)?;
 
-            if &recovered_public_key != tx.public_key() {
-                return Err(InvalidTxError::InvalidSignature);
-            }
+                if &recovered_public_key != tx.public_key() {
+                    return Err(InvalidTxError::InvalidSignature);
+                }
 
-            let near_crypto::PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
-                return Err(InvalidTxError::InvalidSignature);
-            };
-            if !bitcoin_tx::matches_bitcoin_address(secp_key, signer_id, current_protocol_version) {
-                return Err(InvalidTxError::InvalidSignature);
-            }
+                let near_crypto::PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
+                    return Err(InvalidTxError::InvalidSignature);
+                };
+                if !bitcoin_tx::matches_bitcoin_address(
+                    secp_key,
+                    signer_id,
+                    current_protocol_version,
+                ) {
+                    return Err(InvalidTxError::InvalidSignature);
+                }
 
-            let signer = get_account(&trie, signer_id)?
-                .ok_or_else(|| InvalidTxError::SignerDoesNotExist { signer_id: signer_id.clone() })?;
+                let signer = get_account(&trie, signer_id)?.ok_or_else(|| {
+                    InvalidTxError::SignerDoesNotExist { signer_id: signer_id.clone() }
+                })?;
 
-            Ok((signer, AccessKey::full_access()))
-        })?;
+                Ok((signer, AccessKey::full_access()))
+            })?;
 
         let (signer, mut access_key) = signer_and_access_key;
+        let updated = bitcoin_tx::verify_pq_authorization(&signer, &access_key, tx)?;
+        let signer = updated.as_ref().unwrap_or(&signer);
         // Here we do not know which block the transaction will be included and
         // therefore use `None` as `block_height` to skip the check on the nonce
         // upper bound.
@@ -738,7 +746,7 @@ impl RuntimeAdapter for NightshadeRuntime {
                     })?;
             match verify_and_charge_gas_key_tx_ephemeral(
                 runtime_config,
-                &signer,
+                signer,
                 &access_key,
                 current_nonce,
                 &tx,
@@ -751,7 +759,7 @@ impl RuntimeAdapter for NightshadeRuntime {
         } else {
             match verify_and_charge_tx_ephemeral(
                 runtime_config,
-                &signer,
+                signer,
                 &mut access_key,
                 &tx,
                 &cost,
@@ -981,47 +989,45 @@ impl RuntimeAdapter for NightshadeRuntime {
                             Ok(Some(account)) => account,
                             Ok(None) | Err(_) => return Err(Error::InvalidTransactions),
                         };
-                        let access_key =
-                            match get_access_key(&state_update, signer_id, validated_tx.public_key())
-                            {
-                                Ok(Some(access_key)) => access_key,
-                                Ok(None) if bitcoin_tx::is_bitcoin_address(signer_id) => {
-                                    let tx_hash = validated_tx.get_hash();
-                                    let signature = &validated_tx.to_signed_tx().signature;
-                                    let (recovered_public_key, _) =
-                                        bitcoin_tx::recover_secp256k1_signature(
-                                            tx_hash.as_ref(),
-                                            signature,
-                                        )
-                                        .map_err(|_| Error::InvalidTransactions)?;
+                        let access_key = match get_access_key(
+                            &state_update,
+                            signer_id,
+                            validated_tx.public_key(),
+                        ) {
+                            Ok(Some(access_key)) => access_key,
+                            Ok(None) if bitcoin_tx::is_bitcoin_address(signer_id) => {
+                                let tx_hash = validated_tx.get_hash();
+                                let signature = &validated_tx.to_signed_tx().signature;
+                                let (recovered_public_key, _) =
+                                    bitcoin_tx::recover_secp256k1_signature(
+                                        tx_hash.as_ref(),
+                                        signature,
+                                    )
+                                    .map_err(|_| Error::InvalidTransactions)?;
 
-                                    if &recovered_public_key != validated_tx.public_key() {
-                                        return Err(Error::InvalidTransactions);
-                                    }
-
-                                    let PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
-                                        return Err(Error::InvalidTransactions);
-                                    };
-                                    if !bitcoin_tx::matches_bitcoin_address(
-                                        secp_key,
-                                        signer_id,
-                                        protocol_version,
-                                    ) {
-                                        return Err(Error::InvalidTransactions);
-                                    }
-
-                                    let mut access_key = AccessKey::full_access();
-                                    access_key.nonce = tx_nonce
-                                        .saturating_div(
-                                            AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER,
-                                        )
-                                        .saturating_mul(
-                                            AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER,
-                                        );
-                                    access_key
+                                if &recovered_public_key != validated_tx.public_key() {
+                                    return Err(Error::InvalidTransactions);
                                 }
-                                Ok(None) | Err(_) => return Err(Error::InvalidTransactions),
-                            };
+
+                                let PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
+                                    return Err(Error::InvalidTransactions);
+                                };
+                                if !bitcoin_tx::matches_bitcoin_address(
+                                    secp_key,
+                                    signer_id,
+                                    protocol_version,
+                                ) {
+                                    return Err(Error::InvalidTransactions);
+                                }
+
+                                let mut access_key = AccessKey::full_access();
+                                access_key.nonce = tx_nonce
+                                    .saturating_div(AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER)
+                                    .saturating_mul(AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER);
+                                access_key
+                            }
+                            Ok(None) | Err(_) => return Err(Error::InvalidTransactions),
+                        };
                         // For gas key transactions, also load the gas key nonce
                         let gas_key_nonce = if let Some(idx) = nonce_index {
                             let nonce = get_gas_key_nonce(
@@ -1057,10 +1063,23 @@ impl RuntimeAdapter for NightshadeRuntime {
                         continue;
                     }
                 };
+                let updated = match bitcoin_tx::verify_pq_authorization(
+                    &cache.account,
+                    &cache.access_key,
+                    validated_tx.to_tx(),
+                ) {
+                    Ok(account) => account,
+                    Err(error) => {
+                        tracing::trace!(target: "runtime", tx=?validated_tx.get_hash(), ?error, "discarding transaction with invalid Bitcoin authorization");
+                        rejected_invalid_tx += 1;
+                        continue;
+                    }
+                };
+                let account_for_charging = updated.as_ref().unwrap_or(&cache.account);
                 let verdict = if let Some((_, current_nonce)) = cache.gas_key_nonce {
                     verify_and_charge_gas_key_tx_ephemeral(
                         runtime_config,
-                        &cache.account,
+                        account_for_charging,
                         &cache.access_key,
                         current_nonce,
                         validated_tx.to_tx(),
@@ -1070,7 +1089,7 @@ impl RuntimeAdapter for NightshadeRuntime {
                 } else {
                     verify_and_charge_tx_ephemeral(
                         runtime_config,
-                        &cache.account,
+                        account_for_charging,
                         &mut cache.access_key,
                         validated_tx.to_tx(),
                         &cost,

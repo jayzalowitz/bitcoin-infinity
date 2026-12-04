@@ -1,4 +1,6 @@
-# Bitcoin Infinity - Working Implementation Plan
+# Bitcoin Infinity — historical implementation plan
+
+This early planning record describes proposed work. For current commands and feature availability, see the [quick start](QUICKSTART.md) and [architecture overview](docs/architecture-overview.md).
 
 ## Overview
 Creating a fully functional L1 blockchain based on NEAR Protocol that accepts Bitcoin addresses as account IDs and uses secp256k1 keys for user accounts.
@@ -151,8 +153,3 @@ curl -X POST http://localhost:3030 \
     }
   }'
 ```
-
-## Bitcoin Core Status
-- Current: 57.6% synced (750K / 937K blocks)
-- ETA: ~2-3 hours remaining
-- Once complete: Can generate real genesis from Bitcoin UTXO state

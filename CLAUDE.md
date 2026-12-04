@@ -5,7 +5,7 @@ Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protoco
 ## Repository structure
 
 ```
-bitinfinity-btcrpc/     Bitcoin Core-compatible JSON-RPC proxy (204 methods)
+bitinfinity-btcrpc/     Bitcoin Core-style JSON-RPC adapter
 bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi address CSV importer
 bitinfinity-neard/      Custom nearcore binary with Bitcoin Infinity genesis
 near-account-id/        Forked near-account-id: accepts Bitcoin addresses as account IDs

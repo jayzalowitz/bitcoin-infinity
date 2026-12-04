@@ -28,7 +28,7 @@ use near_primitives_core::account::id::AccountType;
 use near_primitives_core::version::ProtocolFeature;
 use near_store::trie::AccessOptions;
 use near_store::{
-    StorageError, TrieAccess, TrieUpdate, compute_gas_key_balance_sum, get_access_key,
+    StorageError, TrieAccess, TrieUpdate, compute_gas_key_balance_sum, get_access_key, get_account,
     remove_account, set_access_key,
 };
 use near_vm_runner::precompile_contract;
@@ -461,7 +461,11 @@ pub(crate) fn apply_delegate_action(
         return Ok(());
     }
 
-    if !signed_delegate_action.verify() {
+    // DelegateAction has no Bitcoin ML-DSA authorization in its wire format.
+    if get_account(state_update, sender_id)?
+        .is_some_and(|account| account.bitcoin_pq_key().is_some())
+        || !signed_delegate_action.verify()
+    {
         result.result = Err(ActionErrorKind::DelegateActionInvalidSignature.into());
         return Ok(());
     }
