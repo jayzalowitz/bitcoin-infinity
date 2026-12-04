@@ -18,7 +18,7 @@ env:
 jobs:
   consensus:
     name: Consensus node
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: nearcore
@@ -36,12 +36,32 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           df -h .
+      - name: Restore node build dependencies
+        id: node-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: nearcore-node-ubuntu24-x64-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/.cargo/config.toml') }}
+          restore-keys: |
+            nearcore-vm-crypto-ubuntu24-x64-test_features-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/runtime/near-test-contracts/**/Cargo.lock', 'nearcore/.cargo/config.toml') }}
       - name: Install native build dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
       - name: Build the consensus node
         run: cargo build --locked -p neard
+      - name: Save compiled node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
       - name: Exercise finalized post-quantum transactions on a fresh node
         working-directory: .
         run: |
