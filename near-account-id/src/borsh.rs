@@ -53,12 +53,12 @@ impl BorshDeserialize for UniversalAccountId {
 mod tests {
     use borsh::BorshDeserialize as _;
 
-    use crate::test_data::{BAD_ACCOUNT_IDS, OK_ACCOUNT_IDS};
+    use crate::test_data::{BAD_ACCOUNT_IDS, BITCOIN_ACCOUNT_IDS, OK_ACCOUNT_IDS};
     use crate::{AccountId, UniversalAccountId};
 
     #[test]
     fn test_is_valid_account_id() {
-        for account_id in OK_ACCOUNT_IDS {
+        for account_id in OK_ACCOUNT_IDS.into_iter().chain(BITCOIN_ACCOUNT_IDS) {
             let parsed_account_id = account_id.parse::<AccountId>().unwrap_or_else(|err| {
                 panic!("Valid account id {:?} marked invalid: {}", account_id, err)
             });

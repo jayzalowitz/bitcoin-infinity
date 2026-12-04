@@ -88,8 +88,9 @@ impl AccountIdRef {
         Ok(unsafe { &*(id as *const str as *const Self) })
     }
 
-    /// Construct a [`&AccountIdRef`](AccountIdRef) from with validation at compile time.
-    /// This constructor will panic if validation fails.
+    /// Construct an account ID using the NEAR character rules at compile time.
+    /// This constructor panics if validation fails. Use [`Self::new`] to validate
+    /// mixed-case Bitcoin addresses and their checksums at runtime.
     /// ```rust
     /// use near_account_id::AccountIdRef;
     /// const ALICE: &AccountIdRef = AccountIdRef::new_or_panic("alice.near");

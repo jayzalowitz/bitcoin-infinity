@@ -31,8 +31,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: wasm32-unknown-unknown
+          components: rust-src
+      - name: Make room for RocksDB and Wasmtime builds
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
       - name: Install native build dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y clang libclang-dev cmake protobuf-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
       - name: Build the consensus node
         run: cargo build --locked -p neard
       - name: Verify Bitcoin ownership and post-quantum consensus rules
@@ -40,6 +47,56 @@ jobs:
           cargo test --locked -p node-runtime --features test_features --lib patoshi
           cargo test --locked -p node-runtime --features test_features --lib enrolled_bitcoin_account_rejects_classical_spends_and_rotates
           cargo test --locked -p near-chain --features test_features --lib hybrid_validator_retains_the_existing_vrf
+
+  vm-crypto:
+    name: VM and crypto compatibility
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: nearcore
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - name: Restore VM test build
+        id: vm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: nearcore-vm-crypto-ubuntu24-x64-test_features-${{ hashFiles('nearcore/rust-toolchain.toml', 'nearcore/Cargo.lock', 'nearcore/runtime/near-test-contracts/**/Cargo.lock', 'nearcore/.cargo/config.toml') }}
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake g++ pkg-config libssl-dev protobuf-compiler
+      - name: Compile crypto and VM tests
+        run: |
+          cargo test --locked -p near-crypto --lib --no-run
+          cargo test --locked -p near-vm-runner --features test_features --lib --no-run
+      - name: Save compiled VM tests
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nearcore/target
+          key: ${{ steps.vm-cache.outputs.cache-primary-key }}
+      - name: Test crypto and VM compatibility
+        run: |
+          cargo test --locked -p near-crypto --lib
+          cargo test --locked -p near-vm-runner --features test_features --lib -- \
+            p256_verify runtime_errors::test_trap tests::cache::test_wasmtime_ \
+            wasmtime_runner::trap_classification::tests::test_all_wasmtime_traps_classified \
+            wasmtime_runner::test_loaded_module_weight::loaded_module_weight_covers_the_retained_heap
 
   # ─────────────────────────────────────────────
   # Build all three binaries in release mode

@@ -189,8 +189,16 @@ fn validate_action_with_mode(
                 action.delegate_action.public_key().key_type() == hybrid
                     || action.signature.key_type() == hybrid
             }
-            // State init's encoded keys are checked after decoding below.
-            _ => false,
+            // Universal state init's encoded keys are checked after decoding below.
+            Action::CreateAccount(_)
+            | Action::DeployContract(_)
+            | Action::FunctionCall(_)
+            | Action::Transfer(_)
+            | Action::DeleteAccount(_)
+            | Action::DeployGlobalContract(_)
+            | Action::UseGlobalContract(_)
+            | Action::DeterministicStateInit(_)
+            | Action::UniversalStateInit(_) => false,
         };
         if uses_hybrid_key {
             require_protocol_feature(
@@ -741,6 +749,39 @@ mod tests {
         let limit_config = test_limit_config();
         let receiver = "alice.near".parse().unwrap();
         validate_actions(&limit_config, &[], &receiver, PROTOCOL_VERSION).expect("empty actions");
+    }
+
+    #[test]
+    fn test_validate_hybrid_access_keys_at_bitcoin_activation() {
+        let limit_config = test_limit_config();
+        let receiver = alice_account();
+        let version = ProtocolFeature::BitcoinPostQuantum.protocol_version();
+        let install_key = |key_type| {
+            Action::AddKey(Box::new(AddKeyAction {
+                public_key: PublicKey::empty(key_type),
+                access_key: AccessKey::full_access(),
+            }))
+        };
+
+        assert!(
+            validate_actions(
+                &limit_config,
+                &[install_key(KeyType::MLDSA65)],
+                &receiver,
+                version - 1,
+            )
+            .is_ok()
+        );
+
+        let actions = [install_key(KeyType::Ed25519MlDsa65)];
+        assert_eq!(
+            validate_actions(&limit_config, &actions, &receiver, version - 1),
+            Err(ActionsValidationError::UnsupportedProtocolFeature {
+                protocol_feature: "BitcoinPostQuantum".to_owned(),
+                version: version - 1,
+            }),
+        );
+        assert!(validate_actions(&limit_config, &actions, &receiver, version).is_ok());
     }
 
     /// Receipt-level gate: contract-emitted receipts carrying an ML-DSA-65

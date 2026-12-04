@@ -1341,7 +1341,7 @@ mod tests {
             false,
             false,
         )]);
-        let store = near_parameters::RuntimeConfigStore::test();
+        let store = near_parameters::RuntimeConfigStore::new(None);
         let version = ProtocolFeature::BitcoinPostQuantum.protocol_version();
         let config = store.get_config(version);
         let current = SigningKey::from_seed(&[17; 32]);
@@ -1432,6 +1432,11 @@ mod tests {
             BitcoinAuthorizationKind::Rotate,
             &current,
             Some(&replacement),
+        );
+        let rotate_cost = tx_cost(config, &rotate.transaction, gas_price).unwrap();
+        assert_eq!(
+            rotate_cost.gas_burnt,
+            enroll_cost.gas_burnt.checked_add(verify_cost.gas).unwrap(),
         );
         validate_verify_and_charge_transaction(
             config, &mut state, rotate, gas_price, None, version,

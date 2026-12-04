@@ -100,6 +100,31 @@ fn test_p256_verify_valid_signature() {
 }
 
 #[test]
+fn test_p256_verify_minimum_prehash_length() {
+    let signing_key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let public_key = signing_key.verifying_key().to_sec1_point(true);
+    // All these zero-padded digests have the same integer value.
+    let signature: p256::ecdsa::Signature = signing_key.sign_prehash(&[0; 32]).unwrap();
+    for (len, expected) in [(15, 0), (16, 1), (32, 1)] {
+        check_p256_verify(
+            64,
+            &signature.to_bytes(),
+            len,
+            &[0; 32][..len as usize],
+            33,
+            public_key.as_bytes(),
+            Ok(expected),
+            map! {
+                ExtCosts::read_memory_byte: 64 + len + 33,
+                ExtCosts::read_memory_base: 3,
+                ExtCosts::p256_verify_base: 1,
+                ExtCosts::p256_verify_byte: len,
+            },
+        );
+    }
+}
+
+#[test]
 fn test_p256_verify_bad_signature_bytes() {
     // A 64-byte signature that is all-zeroes cannot be parsed by p256.
     let (_signature, message, public_key) = p256_test_vectors();

@@ -53,3 +53,11 @@ pub const BAD_ACCOUNT_IDS: [&str; 24] = [
     "some-complex-address@gmail.com",
     "sub.buy_d1gitz@atata@b0-rg.c_0_m",
 ];
+
+#[cfg(any(feature = "borsh", feature = "serde"))]
+pub const BITCOIN_ACCOUNT_IDS: [&str; 4] = [
+    "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+    "1a1zp1ep5qgefi2dmptftl5slmv7divfna",
+    "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
+    "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+];

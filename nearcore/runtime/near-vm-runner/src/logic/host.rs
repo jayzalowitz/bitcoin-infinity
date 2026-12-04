@@ -2072,6 +2072,7 @@ pub fn ed25519_verify(
 /// be a 33-byte compressed SEC1 encoding. Per [NEP-635], this host function
 /// does not hash the message: the caller is responsible for applying the
 /// appropriate protocol (for example SHA-256 for WebAuthn) before calling.
+/// The minimum prehash length is 16 bytes.
 ///
 /// Returns a bool indicating success (1) or failure (0) as a `u64`.
 ///
@@ -2180,6 +2181,11 @@ pub fn p256_verify(
         }
     };
 
+    // Previous protocol versions reject digests shorter than half the field width.
+    // Check after reading the key to preserve memory errors and gas charges.
+    if message.len() < 16 {
+        return Ok(0);
+    }
     match public_key.verify_prehash(&message, &signature) {
         Err(_) => Ok(false as u64),
         Ok(()) => Ok(true as u64),

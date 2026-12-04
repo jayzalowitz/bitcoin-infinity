@@ -67,14 +67,14 @@ impl<'de> de::Deserialize<'de> for &'de AccountIdRef {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_data::{BAD_ACCOUNT_IDS, OK_ACCOUNT_IDS};
+    use crate::test_data::{BAD_ACCOUNT_IDS, BITCOIN_ACCOUNT_IDS, OK_ACCOUNT_IDS};
     use crate::{AccountId, UniversalAccountId};
 
     use serde_json::json;
 
     #[test]
     fn test_is_valid_account_id() {
-        for account_id in OK_ACCOUNT_IDS.iter() {
+        for account_id in OK_ACCOUNT_IDS.iter().chain(&BITCOIN_ACCOUNT_IDS) {
             let parsed_account_id = account_id.parse::<AccountId>().unwrap_or_else(|err| {
                 panic!("Valid account id {:?} marked invalid: {}", account_id, err)
             });

@@ -2431,7 +2431,23 @@ impl Runtime {
             } else {
                 None
             };
-            let is_first_use = recovered.is_some();
+            let first_use_account = if let Some(key) = recovered.as_ref() {
+                match bitcoin_tx::account_with_bitcoin_access_key(
+                    account,
+                    pubkey,
+                    key,
+                    &processing_state.apply_state.config,
+                ) {
+                    Ok(account) => Some(account),
+                    Err(error) => {
+                        metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
+                        processing_state.outcomes.push(ExecutionOutcomeWithId::failed(tx, error));
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let mut access_key = key_slot.as_mut().or(recovered.as_mut());
             if access_key.is_none() && !is_bootstrap(account, &tx.transaction) {
                 metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
@@ -2447,23 +2463,6 @@ impl Runtime {
                 continue;
             }
 
-            let first_use_account = if is_first_use {
-                match bitcoin_tx::account_with_bitcoin_access_key(
-                    account,
-                    pubkey,
-                    access_key.as_deref().unwrap(),
-                    &processing_state.apply_state.config,
-                ) {
-                    Ok(account) => Some(account),
-                    Err(error) => {
-                        metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
-                        processing_state.outcomes.push(ExecutionOutcomeWithId::failed(tx, error));
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
             let account_for_charging = first_use_account.as_ref().unwrap_or(account);
             let pq_account = match bitcoin_tx::verify_pq_authorization(
                 account_for_charging,

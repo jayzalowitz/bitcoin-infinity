@@ -2,6 +2,7 @@ use near_crypto::PublicKey;
 use near_primitives::account::{AccessKey, Account};
 use near_primitives::types::{AccountId, Nonce, NonceIndex};
 use near_store::{StorageError, TrieAccess, get_access_key, get_account, get_gas_key_nonce};
+use node_runtime::bitcoin_tx::is_bitcoin_address;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -9,7 +10,8 @@ use std::collections::hash_map::Entry;
 pub(crate) struct KeyEntry {
     /// `None` for a self-signed universal-account state init, which has no
     /// access key yet: the key arrives with the state init it carries, and its
-    /// nonce lives on the account until then.
+    /// nonce lives on the account until then. Also `None` for first-use Bitcoin
+    /// authorization until its recovered key has successfully paid for a transaction.
     pub access_key: Option<AccessKey>,
     pub gas_key_nonces: HashMap<NonceIndex, Nonce>,
 }
@@ -94,9 +96,11 @@ impl SignerOverlay {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let access_key = get_access_key(trie, account_id, public_key)?;
-                // Missing access key is allowed only for self-signed universal state init.
-                // Which, in turn, is only allowed when the account is not initialized yet.
-                if access_key.is_none() && account.is_initialized() {
+                // An uninitialized universal account can authorize its own state init.
+                // A Bitcoin account can recover a missing regular key from the signed
+                // transaction. The caller authenticates either case before charging.
+                let bitcoin_first_use = nonce_index.is_none() && is_bitcoin_address(account_id);
+                if access_key.is_none() && account.is_initialized() && !bitcoin_first_use {
                     return Ok(None);
                 }
                 entry.insert(KeyEntry { access_key, gas_key_nonces: HashMap::new() })
@@ -165,6 +169,26 @@ mod tests {
 
     fn access_key_bytes() -> Vec<u8> {
         to_vec(&AccessKey::full_access()).unwrap()
+    }
+
+    #[test]
+    fn exposes_missing_regular_key_for_bitcoin_recovery() {
+        let bitcoin: AccountId = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".parse().unwrap();
+        let public_key = PublicKey::empty(KeyType::SECP256K1);
+        let trie = MockTrie {
+            values: HashMap::from([(
+                TrieKey::Account { account_id: bitcoin.clone() }.to_vec(),
+                Ok(account_bytes()),
+            )]),
+        };
+        let mut overlay = SignerOverlay::new();
+
+        let (_, entry) =
+            overlay.get_or_load_entry_mut(&trie, &bitcoin, &public_key, None).unwrap().unwrap();
+        assert!(entry.access_key.is_none());
+        assert!(
+            overlay.get_or_load_entry_mut(&trie, &bitcoin, &public_key, Some(0)).unwrap().is_none()
+        );
     }
 
     #[test]

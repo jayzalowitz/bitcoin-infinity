@@ -38,7 +38,7 @@ pub const ML_DSA_65_HASH_LENGTH: usize = 32;
 const ML_DSA_65_HASH_PREFIX: &str = "ml-dsa-65-hash:";
 const HYBRID_HASH_PREFIX: &str = "ed25519-ml-dsa-65-hash:";
 
-#[derive(Debug, Copy, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(test, derive(bolero::TypeGenerator))]
 pub enum KeyType {
     ED25519 = 0,
@@ -401,13 +401,9 @@ impl PublicKey {
         }
     }
 
-    /// Length, in bytes, of the on-trie identifier for an access-key
-    /// entry owned by this public key. For ed25519/secp256k1 this matches
-    /// `len()`; for ML-DSA-65 the trie stores a SHA3-256 hash (33 bytes
-    /// including the type tag), not the 1953-byte borsh-encoded pubkey.
-    /// Used by storage-fee calculations on the runtime side; cheap to call
-    /// (no hashing) - for ML-DSA-65 this returns the size of the digest
-    /// form without actually hashing the pubkey.
+    /// Length of the on-trie access-key identifier. Ed25519 and secp256k1
+    /// retain the full key. Pure and hybrid ML-DSA-65 use a tagged 32-byte
+    /// digest. Computing this length does not hash the key.
     pub fn trie_id_len(&self) -> usize {
         match self {
             Self::ED25519(_) => 1 + ed25519_dalek::PUBLIC_KEY_LENGTH,
@@ -1677,6 +1673,11 @@ mod tests {
             Signature::from_parts(KeyType::MLDSA65, &raw[ed25519_dalek::SIGNATURE_LENGTH..])
                 .unwrap();
         assert!(!hybrid_pq_component.verify(message, &pure_key));
+        let PublicKey::Ed25519MlDsa65(hybrid_key) = hybrid_key else {
+            panic!("expected a hybrid public key");
+        };
+        // Even with the hybrid prehash, the validator ML-DSA context is distinct.
+        assert!(!hybrid_pq_component.verify(&hybrid_key.digest(message), &pure_key));
     }
 
     #[test]
@@ -1686,6 +1687,11 @@ mod tests {
 
         let pure = ml_dsa_65_from_seed(&[29; 32]).unwrap();
         let hybrid = SecretKey::from_hybrid_seeds(&[13; 32], [29; 32]);
+        let another_hybrid = SecretKey::from_hybrid_seeds(&[14; 32], [29; 32]);
+        assert_ne!(
+            PublicKeyHandle::from(hybrid.public_key()),
+            PublicKeyHandle::from(another_hybrid.public_key()),
+        );
         let message = b"tag test";
         for (key, wire_tag, handle_tag) in [(pure, 2, 3), (hybrid, 4, 5)] {
             let public = key.public_key();
