@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::runtime_utils::{alice_account, bob_account};
 use borsh;
 use near_crypto::InMemorySigner;
@@ -23,6 +21,7 @@ use near_store::{set_access_key, set_account};
 use near_vm_runner::FilesystemContractRuntimeCache;
 use node_runtime::{ApplyState, Runtime, SignedValidPeriodTransactions};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Generates a realistic ChunkStateWitness from native token transfers.
 pub fn generate_realistic_state_witness(target_size_bytes: usize) -> ChunkStateWitness {
@@ -88,8 +87,10 @@ pub fn generate_realistic_state_witness(target_size_bytes: usize) -> ChunkStateW
         random_seed: Default::default(),
         current_protocol_version: PROTOCOL_VERSION,
         config: Arc::new(RuntimeConfig::test()),
+        next_wasm_config: None,
         cache: Some(Box::new(FilesystemContractRuntimeCache::test().unwrap())),
         is_new_chunk: true,
+        save_receipt_to_tx: false,
         congestion_info,
         bandwidth_requests: BlockBandwidthRequests::empty(),
         trie_access_tracker_state: Default::default(),
@@ -189,8 +190,12 @@ pub fn generate_realistic_state_witness(target_size_bytes: usize) -> ChunkStateW
     let combined_partial_state = PartialState::TrieValues(all_trie_values);
 
     // Create a chunk header
-    let chunk_header =
-        ShardChunkHeader::new_dummy(100, shard_uid.shard_id(), CryptoHash::default());
+    let chunk_header = ShardChunkHeader::new_dummy(
+        100,
+        shard_uid.shard_id(),
+        CryptoHash::default(),
+        PROTOCOL_VERSION,
+    );
 
     // Create main state transition
     let main_state_transition = ChunkStateTransition {

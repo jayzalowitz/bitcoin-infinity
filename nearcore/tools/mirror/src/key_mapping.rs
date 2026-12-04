@@ -1,10 +1,14 @@
 // cspell:words hkdf
 use hkdf::Hkdf;
-use near_crypto::{ED25519PublicKey, ED25519SecretKey, PublicKey, Secp256K1PublicKey, SecretKey};
+use near_crypto::{
+    ED25519PublicKey, ED25519SecretKey, HybridPublicKeyHandle, ML_DSA_65_SEED_LENGTH,
+    MlDsa65PublicKeyHandle, PublicKey, PublicKeyHandle, Secp256K1PublicKey, SecretKey,
+    ml_dsa_65_from_seed,
+};
 use near_primitives::types::AccountId;
 use near_primitives::utils::derive_near_implicit_account_id;
 use near_primitives_core::account::id::AccountType;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 // there is nothing special about this key, it's just some randomly generated one.
 // We will ensure that every account in the target chain has at least one full access
@@ -95,28 +99,55 @@ fn map_secp256k1(
     secp256k1_from_slice(&mut buf, public)
 }
 
-// This maps the public key to a secret key so that we can sign
-// transactions on the target chain.  If secret is None, then we just
-// use the bytes of the public key directly, otherwise we feed the
-// public key to a key derivation function.
-pub fn map_key(key: &PublicKey, secret: Option<&[u8; crate::secret::SECRET_LEN]>) -> SecretKey {
-    match key {
-        PublicKey::ED25519(k) => SecretKey::ED25519(map_ed25519(k, secret)),
-        PublicKey::SECP256K1(k) => SecretKey::SECP256K1(map_secp256k1(k, secret)),
-        PublicKey::Ed25519MlDsa65(_) => {
-            let public = key.key_data();
-            let mut seeds = [0; 64];
-            let public_hash: [u8; 32] = Sha256::digest(public).into();
-            let hk = Hkdf::<Sha256>::new(
-                Some(&public_hash),
-                secret.map(|key| &key[..]).unwrap_or(&public_hash),
-            );
-            hk.expand(b"bitcoin-infinity mirror hybrid key", &mut seeds).unwrap();
-            SecretKey::from_hybrid_seeds(
-                seeds[..32].try_into().unwrap(),
-                seeds[32..].try_into().unwrap(),
-            )
+fn map_mldsa65(
+    handle: &MlDsa65PublicKeyHandle,
+    secret: Option<&[u8; crate::secret::SECRET_LEN]>,
+) -> SecretKey {
+    let seed = match secret {
+        Some(secret) => {
+            let mut seed = [0; ML_DSA_65_SEED_LENGTH];
+            let hk = Hkdf::<Sha256>::new(None, secret);
+            hk.expand(&handle.0, &mut seed).unwrap();
+            seed
         }
+        None => handle.0,
+    };
+
+    ml_dsa_65_from_seed(&seed).expect("ML-DSA-65 key derivation from seed failed")
+}
+
+fn map_hybrid(
+    handle: &HybridPublicKeyHandle,
+    secret: Option<&[u8; crate::secret::SECRET_LEN]>,
+) -> SecretKey {
+    let mut seeds = [0; 64];
+    let hk =
+        Hkdf::<Sha256>::new(Some(&handle.0), secret.map(|key| key.as_slice()).unwrap_or(&handle.0));
+    hk.expand(b"bitcoin-infinity mirror hybrid key", &mut seeds).unwrap();
+    let (ed25519_seed, pq_seed) = seeds.split_at(32);
+    SecretKey::from_hybrid_seeds(ed25519_seed.try_into().unwrap(), pq_seed.try_into().unwrap())
+}
+
+// This maps the public key to a secret key so that we can sign
+// transactions on the target chain. If secret is None, then we just use the
+// bytes of the public key directly, otherwise we feed the public key to a key
+// derivation function.
+pub fn map_key(key: &PublicKey, secret: Option<&[u8; crate::secret::SECRET_LEN]>) -> SecretKey {
+    map_key_handle(&key.into(), secret)
+}
+
+// Maps the on-trie key handle to a secret key. If secret is None, then we just
+// use the bytes of the handle directly, otherwise we feed the handle to a key
+// derivation function.
+pub fn map_key_handle(
+    handle: &PublicKeyHandle,
+    secret: Option<&[u8; crate::secret::SECRET_LEN]>,
+) -> SecretKey {
+    match handle {
+        PublicKeyHandle::ED25519(k) => SecretKey::ED25519(map_ed25519(k, secret)),
+        PublicKeyHandle::SECP256K1(k) => SecretKey::SECP256K1(map_secp256k1(k, secret)),
+        PublicKeyHandle::MlDsa65(h) => map_mldsa65(h, secret),
+        PublicKeyHandle::Ed25519MlDsa65(h) => map_hybrid(h, secret),
     }
 }
 
@@ -140,6 +171,6 @@ pub fn map_account(
         AccountType::EthImplicitAccount => account_id.clone(),
         AccountType::NamedAccount => account_id.clone(),
         AccountType::NearDeterministicAccount => account_id.clone(),
-        AccountType::BtcImplicitAccount => account_id.clone(),
+        AccountType::BtcImplicitAccount | AccountType::UniversalAccount => account_id.clone(),
     }
 }

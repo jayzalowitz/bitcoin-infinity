@@ -72,7 +72,7 @@ Prepare for operator mistakes and restarts by documenting:
 
 ## Post-quantum Bitcoin-address accounts
 
-Protocol version 86 supports hybrid secp256k1 and ML-DSA-65 authorization for
+Protocol version 90 supports hybrid secp256k1 and ML-DSA-65 authorization for
 Bitcoin-address accounts without contract code. Use `getquantumstatus` to read
 finalized enrollment from the chain. The older `addquantumkey`,
 `removequantumkey`, and `listquantumkeys` RPCs access the adapter's local

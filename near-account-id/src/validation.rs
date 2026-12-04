@@ -53,9 +53,10 @@ pub fn validate(account_id: &str) -> Result<(), ParseAccountError> {
             char: None,
         })
     } else if is_bitcoin_implicit(account_id) {
-        // Bitcoin addresses are valid account IDs on Bitcoin Infinity.
         Ok(())
     } else {
+        // Adapted from https://github.com/near/near-sdk-rs/blob/fd7d4f82d0dfd15f824a1cf110e552e940ea9073/near-sdk/src/environment/env.rs#L819
+
         // NOTE: We don't want to use Regex here, because it requires extra time to compile it.
         // The valid account ID regex is /^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/
         // Instead the implementation is based on the previous character checks.
@@ -113,12 +114,69 @@ pub fn is_near_deterministic(account_id: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'f' | b'0'..=b'9'))
 }
 
+pub fn is_universal(account_id: &str) -> bool {
+    crate::universal_account_id::is_universal_account_id(account_id)
+}
+
 pub fn is_near_implicit(account_id: &str) -> bool {
     account_id.len() == 64
         && account_id
             .as_bytes()
             .iter()
             .all(|b| matches!(b, b'a'..=b'f' | b'0'..=b'9'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::test_data::{BAD_ACCOUNT_IDS, OK_ACCOUNT_IDS};
+
+    #[test]
+    fn test_is_valid_account_id() {
+        for account_id in OK_ACCOUNT_IDS {
+            if let Err(err) = validate(account_id) {
+                panic!(
+                    "Valid account id {:?} marked invalid: {}",
+                    account_id,
+                    err.kind()
+                );
+            }
+        }
+
+        for account_id in BAD_ACCOUNT_IDS {
+            assert!(
+                validate(account_id).is_err(),
+                "Invalid account id {} marked valid",
+                account_id
+            );
+        }
+    }
+    #[test]
+    fn test_is_valid_account_id_const() {
+        for account_id in OK_ACCOUNT_IDS {
+            validate_const(account_id);
+        }
+    }
+
+    #[test]
+    fn test_is_invalid_account_id_const() {
+        for account_id in BAD_ACCOUNT_IDS {
+            // Do not print panic message for caught panic
+            std::panic::set_hook(Box::new(|_| {}));
+
+            let result = std::panic::catch_unwind(|| validate_const(account_id));
+
+            // Restore panic hook to default to properly handle assertion failure
+            let _ = std::panic::take_hook();
+
+            assert!(
+                result.is_err(),
+                "Invalid account id {} marked valid",
+                account_id
+            );
+        }
+    }
 }
 
 /// Legacy compatibility path for older lowercased Base58 account IDs.
@@ -197,7 +255,7 @@ pub fn is_bitcoin_implicit(account_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+mod bitcoin_tests {
     use super::*;
 
     #[test]

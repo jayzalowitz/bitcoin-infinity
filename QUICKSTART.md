@@ -25,10 +25,10 @@ cargo run -p bitinfinity-tools -- verify-genesis \
   --genesis .context/example-genesis/genesis.json
 ```
 
-For a snapshot import, supply a Bitcoin UTXO snapshot with `--utxo-snapshot`. A satoshi in a supported output maps to 10¹⁶ yoctoBIT on the new ledger. An optional `--patoshi-csv` tags funded canonical mainnet P2PKH and P2WPKH accounts for the v85 balance floor. [Genesis verification](docs/genesis-determinism-check.md) · [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy)
+For a snapshot import, supply a Bitcoin UTXO snapshot with `--utxo-snapshot`. A satoshi in a supported output maps to 10¹⁶ yoctoBIT on the new ledger. An optional `--patoshi-csv` tags funded canonical mainnet P2PKH and P2WPKH accounts for the v89 balance floor. [Genesis verification](docs/genesis-determinism-check.md) · [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy)
 
 ## Account and network configuration
 
 Bitcoin Infinity uses an account-based ledger. For supported addresses the runtime can recover a Bitcoin public key and check it against the account ID. Ordinary transfers, Patoshi operations, and post-quantum enrollment each have their own authorization rules. [RPC integration](docs/rpc-integration-playbook.md) · [Account enrollment](docs/wallet-operations-guide.md#post-quantum-bitcoin-address-accounts)
 
-The checked-in testnet genesis starts at protocol 84. A network’s active protocol version determines which features it accepts. The dated launch records identify their release candidate and planned window. [Launch checklist](docs/mainnet-go-no-go-checklist.md)
+The checked-in testnet genesis starts at protocol 88. A network’s active protocol version determines which features it accepts. The dated launch records identify their release candidate and planned window. [Launch checklist](docs/mainnet-go-no-go-checklist.md)

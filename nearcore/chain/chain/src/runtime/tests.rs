@@ -1,7 +1,7 @@
 use super::*;
 use crate::types::{
-    BlockType, ChainConfig, RuntimeStorageConfig, StatePartValidationResult,
-    StateRootNodeValidationResult,
+    BlockType, ChainConfig, HasContract, MaybePinnedMemtrieRoot, RuntimeStorageConfig,
+    StatePartValidationResult, StateRootNodeValidationResult,
 };
 use crate::{Chain, ChainGenesis, ChainStoreAccess, DoomslugThresholdMode};
 use borsh::BorshDeserialize;
@@ -11,14 +11,16 @@ use near_chain_configs::test_utils::{TESTING_INIT_BALANCE, TESTING_INIT_STAKE};
 use near_chain_configs::{
     DEFAULT_GC_NUM_EPOCHS_TO_KEEP, DEFAULT_STATE_PARTS_COMPRESSION_LEVEL, Genesis,
     MutableConfigValue, default_produce_chunk_add_transactions_time_limit,
+    default_view_access_keys_limit,
 };
-use near_crypto::{InMemorySigner, Signer};
+use near_crypto::{InMemorySigner, KeyType, PublicKeyHandle, Signature, Signer};
 use near_epoch_manager::EpochManager;
 use near_epoch_manager::shard_assignment::shard_id_to_uid;
 use near_epoch_manager::shard_tracker::ShardTracker;
 use near_o11y::testonly::init_test_logger;
 use near_pool::{InsertTransactionResult, PoolIteratorWrapper, TransactionPool};
-use near_primitives::action::FunctionCallAction;
+use near_primitives::account::AccessKeyPermission;
+use near_primitives::action::{FunctionCallAction, UniversalStateInitAction};
 use near_primitives::apply::ApplyChunkReason;
 use near_primitives::bandwidth_scheduler::BlockBandwidthRequests;
 use near_primitives::block::Tip;
@@ -26,17 +28,24 @@ use near_primitives::congestion_info::{BlockCongestionInfo, ExtendedCongestionIn
 use near_primitives::epoch_block_info::BlockInfo;
 use near_primitives::epoch_info::RngSeed;
 use near_primitives::receipt::{ActionReceipt, ReceiptV0};
+use near_primitives::shard_layout::ShardUId;
 use near_primitives::state::PartialState;
 use near_primitives::stateless_validation::ChunkProductionKey;
 use near_primitives::stateless_validation::chunk_endorsements_bitmap::ChunkEndorsementsBitmap;
 use near_primitives::test_utils::create_test_signer;
-use near_primitives::transaction::{Action, DeleteAccountAction, StakeAction, TransferAction};
+use near_primitives::transaction::{
+    Action, DeleteAccountAction, SignedTransaction, StakeAction, Transaction, TransactionNonce,
+    TransactionV0, TransferAction,
+};
 use near_primitives::trie_key::TrieKey;
 use near_primitives::types::Gas;
 use near_primitives::types::validator_stake::{ValidatorStake, ValidatorStakeIter};
 use near_primitives::types::{
-    BlockHeightDelta, Nonce, ValidatorId, ValidatorInfoIdentifier, ValidatorKickoutReason,
+    BlockHeightDelta, Nonce, StateChangeCause, ValidatorId, ValidatorInfoIdentifier,
+    ValidatorKickoutReason,
 };
+use near_primitives::universal_state_init::{UniversalStateInit, UniversalStateInitV1};
+use near_primitives::utils::derive_universal_account_id;
 use near_primitives::validator_signer::ValidatorSigner;
 use near_primitives::version::PROTOCOL_VERSION;
 use near_primitives::views::{
@@ -45,14 +54,18 @@ use near_primitives::views::{
 };
 use near_store::flat::{FlatStateChanges, FlatStateDelta, FlatStateDeltaMetadata};
 use near_store::genesis::initialize_genesis_state;
+use near_store::test_utils::test_populate_trie;
 use near_store::trie::AccessOptions;
-use near_store::{NodeStorage, PartialStorage, get_genesis_state_roots};
+use near_store::{NodeStorage, PartialStorage, get_genesis_state_roots, set_account};
 use near_vm_runner::FilesystemContractRuntimeCache;
 use node_runtime::SignedValidPeriodTransactions;
 use num_rational::Ratio;
 use primitive_types::U256;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+const TEST_SEED: RngSeed = [3; 32];
+const NUM_TEST_SIGNERS: usize = 4;
 
 struct TestEnvConfig {
     epoch_length: BlockHeightDelta,
@@ -60,6 +73,7 @@ struct TestEnvConfig {
     minimum_stake_divisor: Option<u64>,
     zero_fees: bool,
     create_flat_storage: bool,
+    runtime_config_store: Option<RuntimeConfigStore>,
 }
 
 /// Environment to test runtime behavior separate from Chain.
@@ -90,6 +104,7 @@ impl TestEnv {
                 minimum_stake_divisor: None,
                 zero_fees: true,
                 create_flat_storage: true,
+                runtime_config_store: None,
             },
         )
     }
@@ -104,7 +119,7 @@ impl TestEnv {
         let mut genesis = Genesis::test_sharded_new_version(
             all_validators.into_iter().collect(),
             validators_len,
-            validators.iter().map(|x| x.len() as ValidatorId).collect(),
+            validators.len() as u64,
         );
         // No fees mode.
         genesis.config.epoch_length = config.epoch_length;
@@ -122,12 +137,17 @@ impl TestEnv {
         let genesis_total_supply = genesis.config.total_supply;
         let genesis_protocol_version = genesis.config.protocol_version;
 
-        let runtime_config_store =
-            if config.zero_fees { RuntimeConfigStore::free() } else { RuntimeConfigStore::test() };
+        let runtime_config_store = config.runtime_config_store.unwrap_or_else(|| {
+            if config.zero_fees { RuntimeConfigStore::free() } else { RuntimeConfigStore::test() }
+        });
 
-        let compiled_contract_cache =
-            FilesystemContractRuntimeCache::new(&dir.as_ref(), None::<&str>, "contract.cache")
-                .unwrap();
+        let compiled_contract_cache = FilesystemContractRuntimeCache::new(
+            &dir.as_ref(),
+            None::<&str>,
+            "contract.cache",
+            FilesystemContractRuntimeCache::MAX_DISK_CACHE_BYTES,
+        )
+        .unwrap();
 
         initialize_genesis_state(store.clone(), &genesis, Some(dir.path()));
         let epoch_manager = EpochManager::new_arc_handle(store.clone(), &genesis.config, None);
@@ -137,13 +157,14 @@ impl TestEnv {
             &genesis.config,
             epoch_manager.clone(),
             None,
+            default_view_access_keys_limit(),
             None,
             Some(runtime_config_store),
             DEFAULT_GC_NUM_EPOCHS_TO_KEEP,
             Default::default(),
             StateSnapshotConfig::enabled(dir.path().join("data")),
             DEFAULT_STATE_PARTS_COMPRESSION_LEVEL,
-            false,
+            RuntimeOptions::default(),
         );
         let state_roots = get_genesis_state_roots(&store).unwrap();
         let genesis_hash = hash(&[0]);
@@ -229,6 +250,7 @@ impl TestEnv {
         let epoch_id = self.epoch_manager.get_epoch_id_from_prev_block(&prev_block_hash).unwrap();
         let shard_layout = self.epoch_manager.get_shard_layout(&epoch_id).unwrap();
         let shard_index = shard_layout.get_shard_index(shard_id).unwrap();
+        let shard_uid = ShardUId::from_shard_id_and_layout(shard_id, &shard_layout);
         let state_root = self.state_roots[shard_index];
         let gas_limit = Gas::MAX;
         let height = self.head.height + 1;
@@ -247,19 +269,19 @@ impl TestEnv {
                 RuntimeStorageConfig::new(state_root, true),
                 ApplyChunkReason::UpdateTrackedShard,
                 ApplyChunkShardContext {
-                    shard_id,
+                    shard_uid,
                     last_validator_proposals: ValidatorStakeIter::new(
                         self.last_shard_proposals.get(&shard_id).unwrap_or(&vec![]),
                     ),
                     gas_limit,
                     is_new_chunk: true,
                     on_post_state_ready: None,
+                    memtrie_pin: MaybePinnedMemtrieRoot::no_memtries(),
                 },
                 ApplyChunkBlockContext {
                     block_type: BlockType::Normal,
                     height,
                     prev_block_hash,
-                    last_final_block_hash: CryptoHash::default(),
                     block_timestamp,
                     gas_price,
                     random_seed: CryptoHash::default(),
@@ -844,7 +866,7 @@ fn test_state_sync() {
 
     let state_part = env
         .runtime
-        .obtain_state_part(shard_id, &block_hash, &env.state_roots[0], PartId::new(0, 1))
+        .obtain_state_part(shard_id, &block_hash, &env.state_roots[0], StatePartId::new(0, 1))
         .unwrap();
     let root_node =
         env.runtime.get_state_root_node(shard_id, &block_hash, &env.state_roots[0]).unwrap();
@@ -912,7 +934,7 @@ fn test_state_sync() {
         new_env.runtime.validate_state_part(
             ShardId::new(0),
             &Trie::EMPTY_ROOT,
-            PartId::new(0, 1),
+            StatePartId::new(0, 1),
             &state_part
         ),
         StatePartValidationResult::Invalid
@@ -920,13 +942,19 @@ fn test_state_sync() {
     new_env.runtime.validate_state_part(
         ShardId::new(0),
         &env.state_roots[0],
-        PartId::new(0, 1),
+        StatePartId::new(0, 1),
         &state_part,
     );
     let epoch_id = &new_env.head.epoch_id;
     new_env
         .runtime
-        .apply_state_part(shard_id, &env.state_roots[0], PartId::new(0, 1), &state_part, epoch_id)
+        .apply_state_part(
+            shard_id,
+            &env.state_roots[0],
+            StatePartId::new(0, 1),
+            &state_part,
+            epoch_id,
+        )
         .unwrap();
     new_env.state_roots[0] = env.state_roots[0];
     for _ in 3..=5 {
@@ -1101,6 +1129,10 @@ fn test_get_validator_info() {
             prev_epoch_kickout: Default::default(),
             epoch_start_height: 1,
             epoch_height: 1,
+            validator_reward_paid_prev_epoch: HashMap::from([(
+                "near".parse().unwrap(),
+                Balance::ZERO,
+            )]),
         }
     );
     expected_blocks = [0, 0];
@@ -1185,6 +1217,7 @@ fn test_fishermen_stake() {
             minimum_stake_divisor: Some(20000),
             zero_fees: true,
             create_flat_storage: true,
+            runtime_config_store: None,
         },
     );
     let block_producers: Vec<_> =
@@ -1249,6 +1282,7 @@ fn test_fishermen_unstake() {
             minimum_stake_divisor: Some(20000),
             zero_fees: true,
             create_flat_storage: true,
+            runtime_config_store: None,
         },
     );
     let block_producers: Vec<_> =
@@ -1498,9 +1532,14 @@ fn test_genesis_hash() {
     let runtime = NightshadeRuntime::test_with_runtime_config_store(
         tempdir.path(),
         store.clone(),
-        FilesystemContractRuntimeCache::new(tempdir.path(), None::<&str>, "contract.cache")
-            .expect("filesystem contract cache")
-            .handle(),
+        FilesystemContractRuntimeCache::new(
+            tempdir.path(),
+            None::<&str>,
+            "contract.cache",
+            FilesystemContractRuntimeCache::MAX_DISK_CACHE_BYTES,
+        )
+        .expect("filesystem contract cache")
+        .handle(),
         &genesis.config,
         epoch_manager.clone(),
         RuntimeConfigStore::new(None),
@@ -1534,13 +1573,13 @@ fn test_genesis_hash() {
 /// Creates a signed transaction between each pair of `signers`,
 /// where transaction outcomes from a single signer differ by nonce.
 /// The transactions are then shuffled and used to fill a transaction pool.
-fn generate_transaction_pool(signers: &Vec<Signer>, block_hash: CryptoHash) -> TransactionPool {
-    const TEST_SEED: RngSeed = [3; 32];
+fn generate_transaction_pool(signers: &[Signer], block_hash: CryptoHash) -> TransactionPool {
     let mut rng = StdRng::from_seed(TEST_SEED);
     let signer_count = signers.len();
+    let num_rounds = signer_count - 1;
 
     let mut transactions = vec![];
-    for round in 1..signer_count {
+    for round in 1..=num_rounds {
         for i in 0..signer_count {
             let transaction = SignedTransaction::send_money(
                 round.try_into().unwrap(),
@@ -1564,8 +1603,7 @@ fn generate_transaction_pool(signers: &Vec<Signer>, block_hash: CryptoHash) -> T
 }
 
 fn get_test_env_with_chain_and_pool() -> (TestEnv, Chain, TransactionPool) {
-    let num_nodes = 4;
-    let validators = (0..num_nodes)
+    let validators = (0..NUM_TEST_SIGNERS)
         .map(|i| AccountId::try_from(format!("test{}", i + 1)).unwrap())
         .collect::<Vec<_>>();
     let chain_genesis = ChainGenesis::new(&GenesisConfig::test(Clock::real()));
@@ -1577,6 +1615,7 @@ fn get_test_env_with_chain_and_pool() -> (TestEnv, Chain, TransactionPool) {
             minimum_stake_divisor: None,
             zero_fees: false,
             create_flat_storage: false,
+            runtime_config_store: None,
         },
     );
 
@@ -1603,7 +1642,6 @@ fn get_test_env_with_chain_and_pool() -> (TestEnv, Chain, TransactionPool) {
     env.step_default(vec![]);
 
     let signers: Vec<_> = validators.iter().map(|id| InMemorySigner::test_signer(&id)).collect();
-
     let transaction_pool = generate_transaction_pool(&signers, env.head.prev_block_hash);
     (env, chain, transaction_pool)
 }
@@ -1637,6 +1675,7 @@ fn prepare_transactions(
                 .check_transaction_validity_period(&block.header(), tx.transaction.block_hash())
                 .is_ok()
         },
+        &|_| true,
         default_produce_chunk_add_transactions_time_limit(),
     )
 }
@@ -1646,7 +1685,31 @@ fn prepare_transactions_extra(
     chain: &Chain,
     transaction_groups: &mut dyn TransactionGroupIterator,
     skip_tx_hashes: HashSet<CryptoHash>,
+    validate_tx_ttl: &dyn Fn(&SignedTransaction) -> bool,
+    check_pending: &mut dyn FnMut(&SignedTransaction, HasContract) -> PendingTxCheckResult,
     cancel: Option<Arc<AtomicBool>>,
+) -> Result<(PreparedTransactions, SkippedTransactions), Error> {
+    prepare_transactions_extra_with_time_limit(
+        env,
+        chain,
+        transaction_groups,
+        skip_tx_hashes,
+        validate_tx_ttl,
+        check_pending,
+        cancel,
+        default_produce_chunk_add_transactions_time_limit(),
+    )
+}
+
+fn prepare_transactions_extra_with_time_limit(
+    env: &TestEnv,
+    chain: &Chain,
+    transaction_groups: &mut dyn TransactionGroupIterator,
+    skip_tx_hashes: HashSet<CryptoHash>,
+    validate_tx_ttl: &dyn Fn(&SignedTransaction) -> bool,
+    check_pending: &mut dyn FnMut(&SignedTransaction, HasContract) -> PendingTxCheckResult,
+    cancel: Option<Arc<AtomicBool>>,
+    time_limit: Option<Duration>,
 ) -> Result<(PreparedTransactions, SkippedTransactions), Error> {
     let prev_hash = env.head.prev_block_hash;
     let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&prev_hash).unwrap();
@@ -1676,8 +1739,10 @@ fn prepare_transactions_extra(
                 .check_transaction_validity_period(&block.header(), tx.transaction.block_hash())
                 .is_ok()
         },
+        validate_tx_ttl,
         skip_tx_hashes,
-        default_produce_chunk_add_transactions_time_limit(),
+        check_pending,
+        time_limit,
         cancel,
     )
 }
@@ -1723,6 +1788,576 @@ fn test_prepare_transactions_duplicate_nonces() {
             tx.nonce().nonce()
         );
     }
+}
+
+/// When the same account has transactions under two different public keys,
+/// the signer cache must share account state (balance) across keys.
+/// Otherwise each key's group sees the full balance independently.
+#[test]
+fn test_prepare_transactions_shared_balance_across_keys() {
+    let (mut env, chain, _) = get_test_env_with_chain_and_pool();
+
+    let account_id: AccountId = "test1".parse().unwrap();
+    let signer1 = InMemorySigner::test_signer(&account_id);
+    let signer2 =
+        InMemorySigner::from_seed(account_id.clone(), near_crypto::KeyType::ED25519, "second_key");
+    let block_hash = env.head.prev_block_hash;
+
+    // Add a second full-access key for the same account directly in the trie.
+    let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&block_hash).unwrap();
+    let shard_id = shard_layout.shard_ids().next().unwrap();
+    let shard_uid =
+        shard_id_to_uid(env.epoch_manager.as_ref(), shard_id, &env.head.epoch_id).unwrap();
+    {
+        let trie = env.runtime.tries.get_trie_for_shard(shard_uid, env.state_roots[0]);
+        let mut state_update = TrieUpdate::new(trie);
+        near_store::set_access_key(
+            &mut state_update,
+            account_id.clone(),
+            signer2.public_key(),
+            &AccessKey::full_access(),
+        );
+        state_update.commit(StateChangeCause::InitialState);
+        let trie_changes = state_update.finalize().unwrap().trie_changes;
+        let mut store_update = env.runtime.tries.store_update();
+        env.state_roots[0] =
+            env.runtime.tries.apply_all(&trie_changes, shard_uid, &mut store_update);
+        store_update.commit();
+    }
+
+    // Each transfer exceeds half the available balance, so only one can succeed
+    // if the balance is shared. With independent balances both would succeed.
+    let available = TESTING_INIT_BALANCE.checked_sub(TESTING_INIT_STAKE).unwrap();
+    let transfer_amount =
+        available.checked_div(2).unwrap().checked_add(Balance::from_near(1)).unwrap();
+    let receiver: AccountId = "test2".parse().unwrap();
+    let tx1 = SignedTransaction::send_money(
+        1,
+        account_id.clone(),
+        receiver.clone(),
+        &signer1,
+        transfer_amount,
+        block_hash,
+    );
+    let tx2 = SignedTransaction::send_money(
+        1,
+        account_id,
+        receiver,
+        &signer2,
+        transfer_amount,
+        block_hash,
+    );
+
+    const TEST_SEED: RngSeed = [3; 32];
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+    pool.insert_transaction(ValidatedTransaction::new_for_test(tx1));
+    pool.insert_transaction(ValidatedTransaction::new_for_test(tx2));
+
+    let storage_config = RuntimeStorageConfig {
+        state_root: env.state_roots[0],
+        use_flat_storage: true,
+        source: StorageDataSource::Db,
+        state_patch: Default::default(),
+    };
+    let mut iter = pool.pool_iterator();
+    let result = prepare_transactions(&env, &chain, &mut iter, storage_config).unwrap();
+
+    assert_eq!(
+        result.transactions.len(),
+        1,
+        "expected only one transfer to be included when both share the same account balance"
+    );
+}
+
+/// The chunk producer resolves signers through `SignerOverlay`, which reports a
+/// missing access key for *every* key on an uninitialized account. Only one that
+/// really is a self-signed state init may be charged against the account's bootstrap nonce.
+#[test]
+fn test_prepare_transactions_rejects_unauthorized_bootstrap() {
+    init_test_logger();
+    let (mut env, chain, _) = get_test_env_with_chain_and_pool();
+
+    // The account id commits to `committed` and to nothing else, so `attacker`
+    // is exactly the key the id is not a promise about.
+    let unused: AccountId = "unused.near".parse().unwrap();
+    let committed = InMemorySigner::from_seed(unused.clone(), KeyType::ED25519, "committed");
+    let attacker = InMemorySigner::from_seed(unused, KeyType::ED25519, "attacker");
+    let state_init = UniversalStateInit::V1(UniversalStateInitV1 {
+        code: None,
+        data: BTreeMap::new(),
+        access_keys: BTreeSet::from([PublicKeyHandle::from(committed.public_key())]),
+    });
+    let raw_state_init = state_init.to_raw();
+    let account_id = derive_universal_account_id(&raw_state_init);
+
+    // Stands in for `initial_nonce_value(creation_height)`. The account is
+    // written straight into the trie, so only its relation to the transaction
+    // nonce matters, and it has to stay under the height-derived upper bound.
+    const BOOTSTRAP_NONCE: Nonce = 1_000;
+
+    let block_hash = env.head.prev_block_hash;
+    let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&block_hash).unwrap();
+    let shard_id = shard_layout.shard_ids().next().unwrap();
+    let shard_uid =
+        shard_id_to_uid(env.epoch_manager.as_ref(), shard_id, &env.head.epoch_id).unwrap();
+    {
+        let trie = env.runtime.tries.get_trie_for_shard(shard_uid, env.state_roots[0]);
+        let mut state_update = TrieUpdate::new(trie);
+        set_account(
+            &mut state_update,
+            account_id.clone(),
+            &Account::new_uninitialized(Balance::from_near(10), 100, BOOTSTRAP_NONCE),
+        );
+        state_update.commit(StateChangeCause::InitialState);
+        let trie_changes = state_update.finalize().unwrap().trie_changes;
+        let mut store_update = env.runtime.tries.store_update();
+        env.state_roots[0] =
+            env.runtime.tries.apply_all(&trie_changes, shard_uid, &mut store_update);
+        store_update.commit();
+    }
+
+    let prepare = |tx: SignedTransaction| {
+        let storage_config = RuntimeStorageConfig {
+            state_root: env.state_roots[0],
+            use_flat_storage: true,
+            source: StorageDataSource::Db,
+            state_patch: Default::default(),
+        };
+        let mut pool = TransactionPool::new(TEST_SEED, None, "");
+        pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+        let mut iter = pool.pool_iterator();
+        prepare_transactions(&env, &chain, &mut iter, storage_config).unwrap()
+    };
+
+    // Signed by a key the account id does not commit to, and carrying no state
+    // init at all. All the overlay can see is that the key is missing.
+    let unauthorized = SignedTransaction::from_actions(
+        BOOTSTRAP_NONCE + 1,
+        account_id.clone(),
+        account_id.clone(),
+        &attacker,
+        vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+        block_hash,
+    );
+    assert!(
+        prepare(unauthorized).transactions.is_empty(),
+        "a transaction that is not a self-signed state init must not take the bootstrap path"
+    );
+
+    // The genuine article still goes through, so the check does not over-reject.
+    let authorized = SignedTransaction::from_actions(
+        BOOTSTRAP_NONCE + 1,
+        account_id.clone(),
+        account_id,
+        &committed,
+        vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+            state_init: raw_state_init,
+            deposit: Balance::ZERO,
+        }))],
+        block_hash,
+    );
+    assert_eq!(
+        prepare(authorized).transactions.len(),
+        1,
+        "a genuine self-signed state init must still be included"
+    );
+}
+
+/// A self-signed state init is charged with strict nonce semantics whatever it
+/// declared, so a gapped one has to be *held* in the pool for a later chunk
+/// rather than popped and discarded. V0 cannot declare a mode at all, and that
+/// is the shape which would otherwise slip past the gap check entirely.
+///
+/// Nothing else on the same uninitialized account gets that treatment: the
+/// account's nonce cannot authorize any other transaction, so holding one would
+/// only keep junk around until its TTL expired.
+#[test]
+fn test_prepare_transactions_gap_check_holds_only_bootstrap() {
+    init_test_logger();
+    let (mut env, chain, _) = get_test_env_with_chain_and_pool();
+
+    let unused: AccountId = "unused.near".parse().unwrap();
+    let committed = InMemorySigner::from_seed(unused.clone(), KeyType::ED25519, "committed");
+    let attacker = InMemorySigner::from_seed(unused, KeyType::ED25519, "attacker");
+    let state_init = UniversalStateInit::V1(UniversalStateInitV1 {
+        code: None,
+        data: BTreeMap::new(),
+        access_keys: BTreeSet::from([PublicKeyHandle::from(committed.public_key())]),
+    });
+    let raw_state_init = state_init.to_raw();
+    let account_id = derive_universal_account_id(&raw_state_init);
+
+    // As in the test above: stands in for `initial_nonce_value(creation_height)`.
+    const BOOTSTRAP_NONCE: Nonce = 1_000;
+
+    let block_hash = env.head.prev_block_hash;
+    let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&block_hash).unwrap();
+    let shard_id = shard_layout.shard_ids().next().unwrap();
+    let shard_uid =
+        shard_id_to_uid(env.epoch_manager.as_ref(), shard_id, &env.head.epoch_id).unwrap();
+    {
+        let trie = env.runtime.tries.get_trie_for_shard(shard_uid, env.state_roots[0]);
+        let mut state_update = TrieUpdate::new(trie);
+        set_account(
+            &mut state_update,
+            account_id.clone(),
+            &Account::new_uninitialized(Balance::from_near(10), 100, BOOTSTRAP_NONCE),
+        );
+        state_update.commit(StateChangeCause::InitialState);
+        let trie_changes = state_update.finalize().unwrap().trie_changes;
+        let mut store_update = env.runtime.tries.store_update();
+        env.state_roots[0] =
+            env.runtime.tries.apply_all(&trie_changes, shard_uid, &mut store_update);
+        store_update.commit();
+    }
+
+    // The one admissible bootstrap nonce is `BOOTSTRAP_NONCE + 1`, so this
+    // leaves a gap. The pool iterator returns whatever it did not pop, which is
+    // how a held transaction is told apart from a discarded one.
+    let gapped_nonce = BOOTSTRAP_NONCE + 2;
+    let prepare = |tx: SignedTransaction| {
+        let storage_config = RuntimeStorageConfig {
+            state_root: env.state_roots[0],
+            use_flat_storage: true,
+            source: StorageDataSource::Db,
+            state_patch: Default::default(),
+        };
+        let mut pool = TransactionPool::new(TEST_SEED, None, "");
+        pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+        let included = {
+            let mut iter = pool.pool_iterator();
+            prepare_transactions(&env, &chain, &mut iter, storage_config)
+                .unwrap()
+                .transactions
+                .len()
+        };
+        (included, pool.len())
+    };
+
+    let bootstrap = SignedTransaction::from_actions(
+        gapped_nonce,
+        account_id.clone(),
+        account_id.clone(),
+        &committed,
+        vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+            state_init: raw_state_init,
+            deposit: Balance::ZERO,
+        }))],
+        block_hash,
+    );
+    assert_eq!(
+        prepare(bootstrap),
+        (0, 1),
+        "a gapped V0 self-signed state init must be held in the pool, not discarded"
+    );
+
+    // Strict, so it reaches the gap check, but the account's nonce is not its to
+    // be measured against. It must be popped and left for full validation.
+    let not_a_bootstrap = SignedTransaction::from_actions_v1_strict(
+        TransactionNonce::from_nonce(gapped_nonce),
+        account_id.clone(),
+        account_id,
+        &attacker,
+        vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+        block_hash,
+    );
+    assert_eq!(
+        prepare(not_a_bootstrap),
+        (0, 0),
+        "a transaction that is not a bootstrap must not be held on the account's nonce"
+    );
+}
+
+/// One account's flood of rejected transactions must not use up the whole
+/// selection budget. Rejected transactions advance no gas/size budget, so the
+/// `time_limit` bounds them, and the per-visit group cap
+/// (`MAX_TXS_PER_GROUP_PER_VISIT`) lets the loop reach that check and give
+/// other accounts a turn.
+///
+/// With one small time limit, checks that:
+///  - preparation stops on the time limit (within a small cap), not by draining the flood,
+///  - transactions from other accounts are still included (fairness),
+///  - the flood is drained more than one visit's worth, but not fully.
+#[test]
+fn test_prepare_transactions_flood_respects_time_limit_and_fairness() {
+    let (env, chain, _) = get_test_env_with_chain_and_pool();
+    let block_hash = env.head.prev_block_hash;
+
+    let flooder: AccountId = "test1".parse().unwrap();
+    let flooder_signer = InMemorySigner::test_signer(&flooder);
+
+    // Each transfer exceeds half the available balance, so only the lowest-nonce
+    // transaction is funded and every following one is rejected on balance.
+    let available = TESTING_INIT_BALANCE.checked_sub(TESTING_INIT_STAKE).unwrap();
+    let big_transfer =
+        available.checked_div(2).unwrap().checked_add(Balance::from_near(1)).unwrap();
+
+    // Empty signatures, so the pile is cheap to build.
+    let flood_tx = |nonce: u64| -> ValidatedTransaction {
+        let tx = Transaction::V0(TransactionV0 {
+            signer_id: flooder.clone(),
+            public_key: flooder_signer.public_key(),
+            nonce,
+            receiver_id: flooder.clone(),
+            block_hash,
+            actions: vec![Action::Transfer(TransferAction { deposit: big_transfer })],
+        });
+        ValidatedTransaction::new_for_test(SignedTransaction::new(
+            Signature::empty(KeyType::ED25519),
+            tx,
+        ))
+    };
+
+    let build_flood_pool = |size: u64| -> TransactionPool {
+        let mut pool = TransactionPool::new(TEST_SEED, None, "");
+        for nonce in 1..=size {
+            pool.insert_transaction(flood_tx(nonce));
+        }
+        pool
+    };
+
+    let cap = MAX_TXS_PER_GROUP_PER_VISIT as u64;
+
+    // Measure the ~cost of rejecting one transaction. Sizing the load/timeouts
+    // relative to this keeps the test machine-independent.
+    let warmup_size = 4 * cap;
+    let mut warmup_pool = build_flood_pool(warmup_size);
+    let warmup_start = std::time::Instant::now();
+    {
+        let mut warmup_iter = warmup_pool.pool_iterator();
+        prepare_transactions_extra_with_time_limit(
+            &env,
+            &chain,
+            &mut warmup_iter,
+            HashSet::new(),
+            &|_| true,
+            &mut PendingTxCheckResult::always_admit(),
+            None,
+            None, // no time limit => drains the whole warmup flood
+        )
+        .unwrap();
+    }
+    let time_to_reject_tx = warmup_start.elapsed() / warmup_size as u32;
+
+    // Real flood: far more than the ~8 visits the time budget below allows, so
+    // it can't be drained within the deadline.
+    let flood_size = 64 * cap;
+    let mut pool = build_flood_pool(flood_size);
+
+    // A few valid transactions from other accounts submitted alongside the
+    // flood. Each transfers a negligible amount, so all of them are funded.
+    let honest_accounts = ["test2", "test3", "test4"];
+    const HONEST_TXS_PER_ACCOUNT: u64 = 2;
+    let mut honest_count = 0u64;
+    for name in honest_accounts {
+        let account: AccountId = name.parse().unwrap();
+        let signer = InMemorySigner::test_signer(&account);
+        for nonce in 1..=HONEST_TXS_PER_ACCOUNT {
+            let tx = SignedTransaction::send_money(
+                nonce,
+                account.clone(),
+                flooder.clone(),
+                &signer,
+                Balance::from_yoctonear(1),
+                block_hash,
+            );
+            pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+            honest_count += 1;
+        }
+    }
+
+    // Time budget of ~1/8 needed to drain the flood (but still ~8x of single visit full of rejections)
+    let time_limit =
+        Some(Duration::nanoseconds(time_to_reject_tx.as_nanos() as i64 * 8 * cap as i64));
+
+    let result = {
+        let mut pool_iter = pool.pool_iterator();
+        prepare_transactions_extra_with_time_limit(
+            &env,
+            &chain,
+            &mut pool_iter,
+            HashSet::new(),
+            &|_| true,
+            &mut PendingTxCheckResult::always_admit(),
+            None,
+            time_limit,
+        )
+        .unwrap()
+        .0
+    };
+
+    // Property 1: preparation stopped on the time limit, not because the flood was exhausted.
+    assert!(
+        matches!(result.limited_by, PrepareTransactionsLimit::Time),
+        "expected to stop on the time limit, stopped on {:?}",
+        result.limited_by,
+    );
+
+    // Property 2 (fairness): transactions from the other accounts are
+    // included despite the flood, plus exactly the one funded flood tx.
+    let included_honest =
+        result.transactions.iter().filter(|tx| tx.signer_id() != &flooder).count() as u64;
+    assert_eq!(included_honest, honest_count, "all honest transactions should be included");
+    let included_flood = result.transactions.iter().filter(|tx| tx.signer_id() == &flooder).count();
+    assert_eq!(included_flood, 1, "exactly one flood transaction is funded");
+
+    // Property 3 (a bit into the implementation): check the count pulled was more than one visit's worth.
+    let flood_examined = flood_size - pool.len() as u64;
+    assert!(
+        flood_examined > cap,
+        "expected to pull more than one visit from the flood, pulled {flood_examined}",
+    );
+    assert!(
+        flood_examined < flood_size,
+        "expected the flood to not be fully drained, pulled {flood_examined}",
+    );
+}
+
+/// The time limit must also bound a flood that fits inside a *single* group
+/// visit. `test_prepare_transactions_flood_respects_time_limit_and_fairness`
+/// covers the case where the flood exceeds `MAX_TXS_PER_GROUP_PER_VISIT`, so the
+/// loop returns to the outer check between visits. It cannot cover this one:
+/// here the whole flood fits in one visit, so the outer check is never reached
+/// again, and only a check inside the per-group loop can stop it.
+///
+/// The cost per peeked transaction is what makes the difference. These carry a
+/// `UniversalStateInit` payload at the transaction size limit, which
+/// `is_state_init_bootstrap` hashes and decodes and `tx_cost` decodes twice more,
+/// all before the transaction is rejected. A rejected transaction burns no gas
+/// and never advances `total_size`, so the gas and size budgets stay put.
+#[test]
+fn test_prepare_transactions_respects_time_limit_within_one_group_visit() {
+    /// Mainnet `max_transaction_size` (`core/parameters/res/runtime_configs/69.yaml:3`).
+    const MAX_TX_SIZE: usize = 1_572_864;
+    /// Default `transaction_pool_size_limit` (`core/chain-configs/src/client_config.rs`).
+    const POOL_LIMIT: usize = 100_000_000;
+    const BOOTSTRAP_NONCE: Nonce = 1_000;
+
+    let (mut env, chain, _) = get_test_env_with_chain_and_pool();
+    let block_hash = env.head.prev_block_hash;
+
+    let committed =
+        InMemorySigner::from_seed("unused.near".parse().unwrap(), KeyType::ED25519, "committed");
+    // One entry holding one large value, rather than many small entries: this
+    // shape stays within every per-entry and per-key limit, so what the test
+    // measures cannot be taken away by a cap on the payload's structure.
+    let state_init = UniversalStateInit::V1(UniversalStateInitV1 {
+        code: None,
+        data: BTreeMap::from([(b"k".to_vec(), vec![0u8; MAX_TX_SIZE - 1_000])]),
+        access_keys: BTreeSet::from([PublicKeyHandle::from(committed.public_key())]),
+    });
+    let raw_state_init = state_init.to_raw();
+    let payload_len = raw_state_init.0.len();
+    assert!(payload_len < MAX_TX_SIZE, "payload {payload_len} exceeds the transaction size limit");
+    let account_id = derive_universal_account_id(&raw_state_init);
+
+    // The account exists but is uninitialized and far too poor to pay for a state
+    // init this large, so every transaction below is rejected on balance.
+    let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&block_hash).unwrap();
+    let shard_id = shard_layout.shard_ids().next().unwrap();
+    let shard_uid =
+        shard_id_to_uid(env.epoch_manager.as_ref(), shard_id, &env.head.epoch_id).unwrap();
+    {
+        let trie = env.runtime.tries.get_trie_for_shard(shard_uid, env.state_roots[0]);
+        let mut state_update = TrieUpdate::new(trie);
+        set_account(
+            &mut state_update,
+            account_id.clone(),
+            &Account::new_uninitialized(Balance::from_yoctonear(1), 100, BOOTSTRAP_NONCE),
+        );
+        state_update.commit(StateChangeCause::InitialState);
+        let trie_changes = state_update.finalize().unwrap().trie_changes;
+        let mut store_update = env.runtime.tries.store_update();
+        env.state_roots[0] =
+            env.runtime.tries.apply_all(&trie_changes, shard_uid, &mut store_update);
+        store_update.commit();
+    }
+
+    // All at the one admissible bootstrap nonce, so the nonce gap check lets every
+    // one of them through to the expensive work. They differ only in the action
+    // deposit, which is enough for distinct hashes and so distinct pool entries.
+    let build_pool = |size: usize| -> TransactionPool {
+        let mut pool = TransactionPool::new(TEST_SEED, None, "");
+        for i in 0..size {
+            let tx = Transaction::V0(TransactionV0 {
+                signer_id: account_id.clone(),
+                public_key: committed.public_key(),
+                nonce: BOOTSTRAP_NONCE + 1,
+                receiver_id: account_id.clone(),
+                block_hash,
+                actions: vec![Action::UniversalStateInit(Box::new(UniversalStateInitAction {
+                    state_init: raw_state_init.clone(),
+                    deposit: Balance::from_yoctonear(i as u128),
+                }))],
+            });
+            let signed = SignedTransaction::new(Signature::empty(KeyType::ED25519), tx);
+            assert_eq!(
+                pool.insert_transaction(ValidatedTransaction::new_for_test(signed)),
+                InsertTransactionResult::Success,
+            );
+        }
+        pool
+    };
+
+    let run = |pool: &mut TransactionPool, time_limit| -> (PreparedTransactions, Duration) {
+        let start = std::time::Instant::now();
+        let mut iter = pool.pool_iterator();
+        let prepared = prepare_transactions_extra_with_time_limit(
+            &env,
+            &chain,
+            &mut iter,
+            HashSet::new(),
+            &|_| true,
+            &mut PendingTxCheckResult::always_admit(),
+            None,
+            time_limit,
+        )
+        .unwrap()
+        .0;
+        (prepared, Duration::nanoseconds(start.elapsed().as_nanos() as i64))
+    };
+
+    // Calibrate the budget against this machine rather than a fixed duration:
+    // time an unbudgeted run over a small pool, and give the real run twice
+    // that. The doubling leaves room above the per-call setup the warmup also
+    // paid for, so the outer check cannot fire before the group is entered,
+    // while staying far below what draining the whole flood would take.
+    const WARMUP: usize = 8;
+    let (warmup, warmup_elapsed) = run(&mut build_pool(WARMUP), None);
+    assert!(warmup.transactions.is_empty(), "the flood must not be includable");
+    let time_limit = warmup_elapsed * 2;
+
+    // A shard pool's worth of them, all in the one (account, key) group, and
+    // fewer than the per-visit cap so the loop never returns to the outer check.
+    let flood_size = POOL_LIMIT / payload_len;
+    assert!(
+        flood_size < MAX_TXS_PER_GROUP_PER_VISIT,
+        "the pool byte limit, not the per-visit count cap, has to be what bounds this group",
+    );
+    let mut pool = build_pool(flood_size);
+
+    let (result, _) = run(&mut pool, Some(time_limit));
+    assert!(result.transactions.is_empty(), "the flood must not be includable");
+
+    // Nothing below measures wall-clock time, so a slow or heavily loaded worker
+    // cannot fail this. The counts alone say the inner check is what stopped it:
+    // there is a single group, so had the loop only checked the clock between
+    // groups it would have drained the group and reported `NoMoreTxsInPool`.
+    assert!(
+        matches!(result.limited_by, PrepareTransactionsLimit::Time),
+        "expected to stop on the time limit, stopped on {:?}",
+        result.limited_by,
+    );
+    let examined = flood_size - pool.len();
+    assert!(
+        examined > 0,
+        "expected the group to be entered, so that the stop came from the inner check \
+         rather than from the outer one before any transaction was peeked",
+    );
+    assert!(
+        examined < flood_size,
+        "expected to stop before draining the group, examined all {flood_size}",
+    );
 }
 
 /// Check that transactions validation fails if provided empty storage proof.
@@ -1773,6 +2408,7 @@ fn test_prepare_transactions_helper(
 #[test]
 fn test_prepare_transactions_extra() {
     let (env, chain, mut transaction_pool) = get_test_env_with_chain_and_pool();
+    let validate_tx_ttl = &|_: &SignedTransaction| true;
 
     // First run the preparation without any extra arguments
     let (prepared, skipped) = prepare_transactions_extra(
@@ -1780,6 +2416,8 @@ fn test_prepare_transactions_extra() {
         &chain,
         &mut PoolIteratorWrapper::new(&mut transaction_pool),
         HashSet::new(),
+        validate_tx_ttl,
+        &mut PendingTxCheckResult::always_admit(),
         None,
     )
     .unwrap();
@@ -1801,6 +2439,8 @@ fn test_prepare_transactions_extra() {
         &chain,
         &mut PoolIteratorWrapper::new(&mut transaction_pool),
         HashSet::new(),
+        validate_tx_ttl,
+        &mut PendingTxCheckResult::always_admit(),
         Some(Arc::new(AtomicBool::new(false))),
     )
     .unwrap();
@@ -1818,6 +2458,8 @@ fn test_prepare_transactions_extra() {
         &chain,
         &mut PoolIteratorWrapper::new(&mut transaction_pool),
         HashSet::new(),
+        validate_tx_ttl,
+        &mut PendingTxCheckResult::always_admit(),
         Some(Arc::new(AtomicBool::new(true))),
     )
     .unwrap();
@@ -1833,6 +2475,8 @@ fn test_prepare_transactions_extra() {
         &chain,
         &mut PoolIteratorWrapper::new(&mut transaction_pool),
         skip_tx_hashes.clone(),
+        validate_tx_ttl,
+        &mut PendingTxCheckResult::always_admit(),
         None,
     )
     .unwrap();
@@ -1846,6 +2490,369 @@ fn test_prepare_transactions_extra() {
     assert_eq!(skipped_hashes, skip_tx_hashes);
 
     assert_eq!(transaction_pool.len(), 0);
+}
+
+/// When check_pending returns Skip for a transaction, it should appear in
+/// skipped_transactions (for reintroduction to pool), not in prepared.
+#[test]
+fn test_prepare_transactions_pending_skip() {
+    let num_rounds = NUM_TEST_SIGNERS - 1;
+    let total_txs = NUM_TEST_SIGNERS * num_rounds;
+    let (env, chain, mut transaction_pool) = get_test_env_with_chain_and_pool();
+
+    // Skip every other transaction.
+    let mut call_count = 0usize;
+    let (prepared, skipped) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut transaction_pool),
+        HashSet::new(),
+        &|_| true,
+        &mut |_, _| {
+            call_count += 1;
+            if call_count.is_multiple_of(2) {
+                PendingTxCheckResult::Skip
+            } else {
+                PendingTxCheckResult::Admit(PendingConstraints::default())
+            }
+        },
+        None,
+    )
+    .unwrap();
+
+    // No transactions should be lost: all are either prepared or skipped.
+    assert_eq!(prepared.transactions.len() + skipped.0.len(), total_txs);
+    assert_eq!(prepared.transactions.len(), total_txs / 2);
+    assert_eq!(skipped.0.len(), total_txs / 2);
+}
+
+/// When check_pending returns Admit with paid_from_balance, the available
+/// balance for validation is reduced. With a large enough paid_from_balance,
+/// subsequent transactions should fail balance validation.
+#[test]
+fn test_prepare_transactions_pending_balance_constraint() {
+    let (env, chain, _) = get_test_env_with_chain_and_pool();
+
+    // Create a pool with a small transfer from test1.
+    let signer = InMemorySigner::test_signer(&"test1".parse::<AccountId>().unwrap());
+    let tx = SignedTransaction::send_money(
+        1,
+        signer.get_account_id(),
+        "test2".parse().unwrap(),
+        &signer,
+        Balance::from_yoctonear(1),
+        env.head.prev_block_hash,
+    );
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+    pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+
+    // Without pending constraints, the transfer should succeed.
+    let (prepared, _) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut pool),
+        HashSet::new(),
+        &|_| true,
+        &mut PendingTxCheckResult::always_admit(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(prepared.transactions.len(), 1);
+
+    // Reinsert and try again with paid_from_balance consuming all balance.
+    pool.insert_transaction(prepared.transactions[0].clone());
+    let (prepared, _) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut pool),
+        HashSet::new(),
+        &|_| true,
+        &mut |_, _| {
+            PendingTxCheckResult::Admit(PendingConstraints {
+                paid_from_balance: TESTING_INIT_BALANCE,
+                ..PendingConstraints::default()
+            })
+        },
+        None,
+    )
+    .unwrap();
+    // The transaction should fail balance validation (balance reduced to 0).
+    assert_eq!(prepared.transactions.len(), 0);
+}
+
+/// When check_pending returns Admit with max_nonce, the effective nonce
+/// floor is raised. Transactions with nonces <= max_nonce should be rejected.
+#[test]
+fn test_prepare_transactions_pending_nonce_constraint() {
+    let (env, chain, _) = get_test_env_with_chain_and_pool();
+
+    let signer = InMemorySigner::test_signer(&"test1".parse::<AccountId>().unwrap());
+    // Create two transactions with nonces 1 and 2.
+    let tx1 = SignedTransaction::send_money(
+        1,
+        signer.get_account_id(),
+        "test2".parse().unwrap(),
+        &signer,
+        Balance::from_yoctonear(1),
+        env.head.prev_block_hash,
+    );
+    let tx2 = SignedTransaction::send_money(
+        2,
+        signer.get_account_id(),
+        "test2".parse().unwrap(),
+        &signer,
+        Balance::from_yoctonear(1),
+        env.head.prev_block_hash,
+    );
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+    pool.insert_transaction(ValidatedTransaction::new_for_test(tx1));
+    pool.insert_transaction(ValidatedTransaction::new_for_test(tx2));
+
+    // With max_nonce=1, nonce 1 should be rejected (<=max_nonce), nonce 2 accepted.
+    let (prepared, _) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut pool),
+        HashSet::new(),
+        &|_| true,
+        &mut |_, _| {
+            PendingTxCheckResult::Admit(PendingConstraints {
+                max_nonce: 1,
+                ..PendingConstraints::default()
+            })
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(prepared.transactions.len(), 1);
+    assert_eq!(prepared.transactions[0].nonce().nonce(), 2);
+}
+
+#[test]
+fn test_strict_nonce_u64_max_not_included() {
+    let (env, chain, _transaction_pool) = get_test_env_with_chain_and_pool();
+    let prev_hash = env.head.prev_block_hash;
+    let shard_layout = env.epoch_manager.get_shard_layout_from_prev_block(&prev_hash).unwrap();
+    let shard_uid = shard_layout.shard_uids().next().unwrap();
+    let shard_id = shard_uid.shard_id();
+    let block = chain.get_block(&prev_hash).unwrap();
+    let congestion_info = block.block_congestion_info();
+    let next_epoch_id = env.epoch_manager.get_epoch_id_from_prev_block(&prev_hash).unwrap();
+
+    // Set the access key nonce to u64::MAX in the actual trie state so that
+    // no strict-nonce tx can satisfy ak_nonce + 1 without overflow.
+    let signer = InMemorySigner::test_signer(&"test1".parse::<AccountId>().unwrap());
+    let ak_key = TrieKey::access_key("test1".parse().unwrap(), &signer.public_key());
+    let ak_value =
+        borsh::to_vec(&AccessKey { nonce: u64::MAX, permission: AccessKeyPermission::FullAccess })
+            .unwrap();
+    let shard_index = shard_layout.get_shard_index(shard_id).unwrap();
+    let state_root = test_populate_trie(
+        &env.runtime.tries,
+        &env.state_roots[shard_index],
+        shard_uid,
+        vec![(ak_key.to_vec(), Some(ak_value))],
+    );
+    let trie = env.runtime.tries.get_trie_for_shard(shard_uid, state_root);
+    let state_update = TrieUpdate::new(trie);
+
+    // Create a strict-nonce tx with nonce u64::MAX (the only value that could
+    // plausibly match saturating_add(1) == u64::MAX).
+    let strict_tx = SignedTransaction::from_actions_v1_strict(
+        TransactionNonce::from_nonce(u64::MAX),
+        "test1".parse().unwrap(),
+        "test2".parse().unwrap(),
+        &signer,
+        vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+        env.head.prev_block_hash,
+    );
+    const TEST_SEED: RngSeed = [3; 32];
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+    pool.insert_transaction(ValidatedTransaction::new_for_test(strict_tx));
+
+    let (prepared, skipped) = env
+        .runtime
+        .prepare_transactions_extra(
+            state_update,
+            shard_id,
+            PrepareTransactionsBlockContext {
+                next_gas_price: env.runtime.genesis_config.min_gas_price,
+                height: env.head.height,
+                next_epoch_id,
+                congestion_info,
+            },
+            &mut PoolIteratorWrapper::new(&mut pool),
+            &mut |tx: &SignedTransaction| -> bool {
+                chain
+                    .chain_store()
+                    .check_transaction_validity_period(&block.header(), tx.transaction.block_hash())
+                    .is_ok()
+            },
+            &|_| true,
+            HashSet::new(),
+            &mut PendingTxCheckResult::always_admit(),
+            default_produce_chunk_add_transactions_time_limit(),
+            None,
+        )
+        .unwrap();
+
+    assert!(prepared.transactions.is_empty(), "strict-nonce tx at u64::MAX should not be included");
+    assert!(skipped.0.is_empty());
+    // The tx was popped from the pool and discarded by the verifier (InvalidNonce).
+    assert_eq!(pool.len(), 0);
+}
+
+/// Gapped strict-nonce transactions should not inflate the recorded witness
+/// size. Sets the storage proof soft limit to 1 byte so that any recorded
+/// trie read would exceed it, then verifies that the gap-check reads do NOT
+/// trigger the limit (because they use a throwaway trie).
+#[test]
+fn test_strict_nonce_gap_does_not_count_towards_state_size_soft_limit() {
+    let mut runtime_config = RuntimeConfig::test();
+    runtime_config.witness_config.new_transactions_validation_state_size_soft_limit = 1;
+    let validators: Vec<AccountId> = (1..=4).map(|i| format!("test{i}").parse().unwrap()).collect();
+    let env = TestEnv::new_with_config(
+        vec![validators],
+        TestEnvConfig {
+            epoch_length: 5,
+            has_reward: false,
+            minimum_stake_divisor: None,
+            zero_fees: false,
+            create_flat_storage: false,
+            runtime_config_store: Some(RuntimeConfigStore::with_one_config(runtime_config)),
+        },
+    );
+    let runtime = &env.runtime;
+
+    let epoch_id = EpochId::default();
+    let shard_layout = env.epoch_manager.get_shard_layout(&epoch_id).unwrap();
+    let shard_uid = shard_layout.shard_uids().next().unwrap();
+    let shard_id = shard_uid.shard_id();
+
+    // Only gapped strict-nonce txs: nonce=100, but current nonce=0.
+    let num_gapped = 3;
+    const TEST_SEED: RngSeed = [3; 32];
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+    for i in 2..=4 {
+        let account_id: AccountId = format!("test{i}").parse().unwrap();
+        let signer = InMemorySigner::test_signer(&account_id);
+        let tx = SignedTransaction::from_actions_v1_strict(
+            TransactionNonce::from_nonce(100),
+            account_id,
+            "test1".parse().unwrap(),
+            &signer,
+            vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+            CryptoHash::default(),
+        );
+        pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+    }
+
+    let shard_index = shard_layout.get_shard_index(shard_id).unwrap();
+    let trie = runtime.tries.get_trie_for_shard(shard_uid, env.state_roots[shard_index]);
+    let trie = trie.recording_reads_new_recorder();
+    let state_update = TrieUpdate::new(trie);
+
+    let (prepared, skipped) = runtime
+        .prepare_transactions_extra(
+            state_update,
+            shard_id,
+            PrepareTransactionsBlockContext {
+                next_gas_price: runtime.genesis_config.min_gas_price,
+                height: 0,
+                next_epoch_id: epoch_id,
+                congestion_info: Default::default(),
+            },
+            &mut PoolIteratorWrapper::new(&mut pool),
+            &|_| true,
+            &|_| true,
+            HashSet::new(),
+            &mut PendingTxCheckResult::always_admit(),
+            None,
+            None,
+        )
+        .unwrap();
+
+    // No txs included (all gapped).
+    assert_eq!(prepared.transactions.len(), 0);
+    assert!(skipped.0.is_empty());
+    // All gapped txs stay in the pool.
+    assert_eq!(pool.len(), num_gapped);
+    // The 1-byte soft limit was NOT hit because the gap check used a
+    // throwaway trie. Without proper accounting this would be StorageProofSize.
+    assert_eq!(prepared.limited_by, PrepareTransactionsLimit::NoMoreTxsInPool);
+}
+
+/// Gapped strict-nonce transactions are evicted when their block_hash is older
+/// than the TTL, but kept when still within range. Multiple expired txs from
+/// the same signer group and across different signers are all evicted.
+#[test]
+fn test_strict_nonce_gap_ttl_eviction() {
+    let (env, chain, _) = get_test_env_with_chain_and_pool();
+    let prev_hash = env.head.prev_block_hash;
+    // env.head.height == 1, prev_hash is genesis (height 0).
+
+    const TEST_SEED: RngSeed = [3; 32];
+    let mut pool = TransactionPool::new(TEST_SEED, None, "");
+
+    // Insert 3 gapped txs from test1 (nonces 100, 101, 102) and 2 from test2 (nonces 200, 201).
+    // All have ak_nonce=0 so all are gapped.
+    let signer1 = InMemorySigner::test_signer(&"test1".parse::<AccountId>().unwrap());
+    let signer2 = InMemorySigner::test_signer(&"test2".parse::<AccountId>().unwrap());
+    for nonce in [100, 101, 102] {
+        let tx = SignedTransaction::from_actions_v1_strict(
+            TransactionNonce::from_nonce(nonce),
+            "test1".parse().unwrap(),
+            "test2".parse().unwrap(),
+            &signer1,
+            vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+            prev_hash,
+        );
+        pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+    }
+    for nonce in [200, 201] {
+        let tx = SignedTransaction::from_actions_v1_strict(
+            TransactionNonce::from_nonce(nonce),
+            "test2".parse().unwrap(),
+            "test1".parse().unwrap(),
+            &signer2,
+            vec![Action::Transfer(TransferAction { deposit: Balance::from_yoctonear(1) })],
+            prev_hash,
+        );
+        pool.insert_transaction(ValidatedTransaction::new_for_test(tx));
+    }
+    assert_eq!(pool.len(), 5);
+
+    // TTL=1: 1 <= 0 + 1 holds, all gapped txs stay in the pool.
+    let ttl_valid = chain.chain_store().strict_nonce_ttl_check(env.head.height, 1);
+    let (prepared, skipped) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut pool),
+        HashSet::new(),
+        &ttl_valid,
+        &mut PendingTxCheckResult::always_admit(),
+        None,
+    )
+    .unwrap();
+    assert!(prepared.transactions.is_empty());
+    assert!(skipped.0.is_empty());
+    assert_eq!(pool.len(), 5, "all gapped txs should be kept when TTL is sufficient");
+
+    // TTL=0: 1 <= 0 + 0 does not hold, all gapped txs from both signers are evicted.
+    let ttl_expired = chain.chain_store().strict_nonce_ttl_check(env.head.height, 0);
+    let (prepared, skipped) = prepare_transactions_extra(
+        &env,
+        &chain,
+        &mut PoolIteratorWrapper::new(&mut pool),
+        HashSet::new(),
+        &ttl_expired,
+        &mut PendingTxCheckResult::always_admit(),
+        None,
+    )
+    .unwrap();
+    assert!(prepared.transactions.is_empty());
+    assert!(skipped.0.is_empty());
+    assert_eq!(pool.len(), 0, "all gapped txs should be evicted when TTL expired");
 }
 
 #[test]
@@ -1891,9 +2898,13 @@ fn test_precompile_contracts_updates_cache() {
     initialize_genesis_state(store.clone(), &genesis, Some(tempdir.path()));
     let epoch_manager = EpochManager::new_arc_handle(store.clone(), &genesis.config, None);
 
-    let contract_cache =
-        FilesystemContractRuntimeCache::new(tempdir.path(), None::<&str>, "contract.cache")
-            .expect("filesystem contract cache");
+    let contract_cache = FilesystemContractRuntimeCache::new(
+        tempdir.path(),
+        None::<&str>,
+        "contract.cache",
+        FilesystemContractRuntimeCache::MAX_DISK_CACHE_BYTES,
+    )
+    .expect("filesystem contract cache");
     let runtime = NightshadeRuntime::test_with_runtime_config_store(
         tempdir.path(),
         store,
@@ -1942,14 +2953,13 @@ fn stake(
 }
 
 mod check_dynamic_resharding {
+    use crate::runtime::check_dynamic_resharding;
     use near_primitives::epoch_manager::DynamicReshardingConfig;
     use near_primitives::shard_layout::ShardLayout;
     use near_primitives::trie_key::TrieKey;
     use near_primitives::types::ShardId;
     use near_store::test_utils::{TestTriesBuilder, test_populate_trie};
     use near_store::{ShardUId, Trie};
-
-    use crate::runtime::check_dynamic_resharding;
 
     fn get_config(
         memory_usage_threshold: u64,
@@ -1962,7 +2972,7 @@ mod check_dynamic_resharding {
             memory_usage_threshold,
             min_child_memory_usage,
             max_number_of_shards,
-            min_epochs_between_resharding: 0,
+            min_epochs_between_resharding: 1.try_into().unwrap(),
             force_split_shards,
             block_split_shards,
         }

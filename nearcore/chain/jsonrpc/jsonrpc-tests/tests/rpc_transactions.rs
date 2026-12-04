@@ -1,23 +1,19 @@
-use std::ops::ControlFlow;
-
 use near_crypto::InMemorySigner;
 use near_jsonrpc::client::new_client;
 use near_jsonrpc_primitives::types::transactions::{RpcTransactionStatusRequest, TransactionInfo};
+use near_jsonrpc_tests::{
+    NodeType, create_test_setup_with_accounts_and_validity, create_test_setup_with_node_type,
+};
 use near_network::test_utils::wait_or_timeout;
 use near_primitives::hash::{CryptoHash, hash};
 use near_primitives::serialize::to_base64;
 use near_primitives::transaction::SignedTransaction;
 use near_primitives::types::{Balance, BlockReference};
 use near_primitives::views::{FinalExecutionStatus, TxExecutionStatus};
-
-use near_jsonrpc_tests::{
-    NodeType, create_test_setup_with_accounts_and_validity, create_test_setup_with_node_type,
-};
+use std::ops::ControlFlow;
 
 /// Test sending transaction via json rpc without waiting.
 #[tokio::test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 async fn test_send_tx_async() {
     let setup = create_test_setup_with_node_type(NodeType::Validator);
     let client = new_client(&setup.server_addr);
@@ -70,8 +66,6 @@ async fn test_send_tx_async() {
 
 /// Test sending transaction and waiting for it to be committed to a block.
 #[tokio::test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 async fn test_send_tx_commit() {
     let setup = create_test_setup_with_node_type(NodeType::Validator);
     let client = new_client(&setup.server_addr);
@@ -105,8 +99,6 @@ async fn test_send_tx_commit() {
 
 /// Test that expired transaction should be rejected
 #[tokio::test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 async fn test_expired_tx() {
     // Create setup with very short transaction validity period (1 block)
     let accounts = vec!["test1".parse().unwrap(), "test2".parse().unwrap()];

@@ -67,7 +67,7 @@ The runner will:
 
 ## Transaction mix
 
-The generator submits native transactions directly to the benchmark network. Testing the Bitcoin RPC path, wallet signing, and end-to-end confirmation latency requires a client workload exercising those operations.
+The March 5 generator settings specify the NativeToken workload. The generator submits transactions directly to the benchmark network. Testing the Bitcoin RPC path, wallet signing, and end-to-end confirmation latency requires a client workload exercising those operations.
 
 ## Required Artifacts
 

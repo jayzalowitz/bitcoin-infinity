@@ -38,7 +38,7 @@ Determinism is tested by running generation twice with identical inputs and comp
 Reference command:
 
 ```bash
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 ```
 
 This script also validates internal supply reconciliation for each generated file.

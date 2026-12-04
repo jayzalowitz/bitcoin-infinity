@@ -85,7 +85,7 @@ impl LoadMemTrieCommand {
         let start_time = std::time::Instant::now();
         runtime.get_tries().load_memtries_for_enabled_shards(
             &selected_shard_uids,
-            &[].into(),
+            None,
             !self.no_parallel,
         )?;
         println!(
@@ -398,10 +398,12 @@ impl ArchivalDataLossRecoveryCommand {
 
         // Get the shard layout and ensure the protocol version upgrade actually
         // contains a resharding.
-        let shard_layout =
-            epoch_manager.get_shard_layout_from_protocol_version(self.protocol_version);
-        let prev_shard_layout =
-            epoch_manager.get_shard_layout_from_protocol_version(self.protocol_version - 1);
+        let shard_layout = epoch_manager
+            .get_static_shard_layout_for_protocol_version(self.protocol_version)
+            .context("dynamic resharding protocol versions are not supported")?;
+        let prev_shard_layout = epoch_manager
+            .get_static_shard_layout_for_protocol_version(self.protocol_version - 1)
+            .context("dynamic resharding protocol versions are not supported")?;
         assert_ne!(
             shard_layout, prev_shard_layout,
             "The provided protocol version does not contain a resharding."

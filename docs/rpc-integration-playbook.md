@@ -60,7 +60,7 @@ Operational notes:
 
 ## Patoshi Owner Operations
 
-The v85 design applies to v2 lock records created at genesis. Legacy v1 locks lack owner evidence and fail closed under v85. Genesis requires each funded snapshot address matched by the CSV to be canonical mainnet P2PKH or P2WPKH, the address types supported by the owner RPC and offline signer. For each authorized operation, a separate funded Bitcoin Infinity wallet submits the transaction and pays the fee in BIT.
+The v89 design applies to v2 lock records created at genesis. Legacy v1 locks lack owner evidence and fail closed under v89. Genesis requires each funded snapshot address matched by the CSV to be canonical mainnet P2PKH or P2WPKH, the address types supported by the owner RPC and offline signer. For each authorized operation, a separate funded Bitcoin Infinity wallet submits the transaction and pays the fee in BIT.
 
 | RPC method | Positional parameters | Purpose |
 | --- | --- | --- |

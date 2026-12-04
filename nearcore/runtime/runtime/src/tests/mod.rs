@@ -1,3 +1,4 @@
+use crate::ApplyState;
 use near_crypto::Signer;
 use near_parameters::{ExtCosts, ParameterCost, RuntimeConfig};
 use near_primitives::account::AccessKey;
@@ -11,9 +12,9 @@ use near_store::{ShardUId, get_account, set_account};
 use std::sync::Arc;
 use testlib::runtime_utils::bob_account;
 
-use crate::ApplyState;
-
 mod apply;
+mod contract_preparation;
+mod pipelining;
 
 const GAS_PRICE: Balance = Balance::from_yoctonear(5000);
 const MAX_ATTACHED_GAS: Gas = Gas::from_teragas(300);
@@ -84,7 +85,7 @@ fn set_sha256_cost(
     let sha256_cost =
         ParameterCost { gas: Gas::from_gas(gas_cost), compute: Compute::from(compute_cost) };
     let wasm_config = Arc::make_mut(&mut free_config.wasm_config);
-    wasm_config.ext_costs.costs[ExtCosts::sha256_base] = sha256_cost.clone();
+    wasm_config.ext_costs.costs[ExtCosts::sha256_base] = sha256_cost;
     apply_state.config = Arc::new(free_config);
     sha256_cost
 }

@@ -1,6 +1,6 @@
 # Protocol Limits and Parameters
 
-These tables describe the checked-in protocol 84 testnet fixture and the referenced runtime configuration. Fresh genesis files with funded Patoshi locks start at v85. Post-quantum features require v86 activation.
+These tables describe the checked-in protocol 88 testnet fixture and the referenced runtime configuration. Fresh genesis files with funded Patoshi locks start at v89. Post-quantum features require v90 activation.
 
 ## Throughput and scaling
 
@@ -31,7 +31,6 @@ The recorded March 5 benchmark used one shard and a local transaction generator.
 | Parameter | Value |
 |---|---|
 | Block producer seats | 1 (testnet single-validator) |
-| Chunk-only producer seats | 300 |
 | Minimum validators per shard | 1 |
 | Target validator mandates per shard | 68 |
 | Minimum stake divisor | 10 |
@@ -113,7 +112,7 @@ The recorded March 5 benchmark used one shard and a local transaction generator.
 
 Note: Bitcoin Infinity extends account validation to accept Bitcoin address formats (P2PKH, P2SH, P2WPKH, P2WSH, P2TR) via the forked `near-account-id` crate.
 
-## Congestion Control (Protocol v84)
+## Congestion Control (Protocol v88)
 
 | Parameter | Value |
 |---|---|
@@ -137,7 +136,7 @@ Note: Bitcoin Infinity extends account validation to accept Bitcoin address form
 | Yield timeout | 200 blocks |
 | Max yield payload size | 1,024 KiB |
 
-## State Witness Limits (Protocol v84)
+## State Witness Limits (Protocol v88)
 
 | Parameter | Value |
 |---|---|
@@ -163,8 +162,8 @@ From `genesis-testnet/config.json`:
 ## Source
 
 These values are derived from:
-- `genesis-testnet/genesis.json` (protocol version 84 genesis config)
+- `genesis-testnet/genesis.json` (protocol version 88 genesis config)
 - `nearcore/core/parameters/res/runtime_configs/parameters.yaml` (base runtime config)
-- `nearcore/core/parameters/src/snapshots/near_parameters__config_store__tests__84.json.snap` (protocol v84 snapshot)
+- `nearcore/core/parameters/src/snapshots/near_parameters__config_store__tests__88.json.snap` (protocol v88 snapshot)
 - `nearcore/core/chain-configs/src/lib.rs` (chain default constants)
 - `genesis-testnet/config.json` (network/RPC config)

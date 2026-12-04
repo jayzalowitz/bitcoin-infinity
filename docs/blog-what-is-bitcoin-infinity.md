@@ -8,7 +8,7 @@ Bitcoin Infinity is a Bitcoin-address-native chain built on a high-performance P
 
 ## The Problem
 
-Bitcoin is the strongest monetary network in crypto, but the base layer is intentionally conservative. That gives strong stability and makes broad protocol changes slow and expensive.
+Bitcoin uses a UTXO ledger and Script. Bitcoin Infinity uses an account-based ledger and a WebAssembly execution runtime.
 
 For teams that need:
 

@@ -399,7 +399,7 @@
       <div class="feature">
         <div class="icon">&#128274;</div>
         <h3>Per-account genesis floor</h3>
-        <p>Under the v85 design, each v2 lock protects the account's original BIT allocation while locked. Attribution is tentative. Authorizations come from the original address.</p>
+        <p>Under the v89 design, each v2 lock protects the account's original BIT allocation while locked. Attribution is tentative. Authorizations come from the original address.</p>
       </div>
       <div class="feature">
         <div class="icon">&#9879;</div>
@@ -426,20 +426,20 @@
 
   <section>
     <h2>How <span>BIT supply</span> is calculated</h2>
-    <p class="subtitle">Genesis supply includes snapshot allocations and configured validator funding. Epoch rewards use total supply, epoch duration, and the configured inflation rate. The published 21 million BIT target would require an additional consensus rule to enforce a lifetime cap. <a href="tokenomics-and-governance.md">Supply and reward calculation</a></p>
+    <p class="subtitle">Genesis supply includes snapshot allocations, validator funding, and treasury funding. Epoch rewards use total supply, epoch duration, and the configured inflation rate. The published 21 million BIT target would require an additional consensus rule to enforce a lifetime cap. <a href="tokenomics-and-governance.md">Supply and reward calculation</a></p>
   </section>
 
   <section>
     <h2><span>Post-quantum</span> account authorization</h2>
-    <p class="subtitle">Protocol v86 introduces opt-in hybrid signing for eligible Bitcoin-address accounts. Once the network activates v86 and enrollment is finalized, covered transactions require both secp256k1 and ML-DSA-65 signatures. Bitcoin balances follow Bitcoin’s own spending rules. <a href="wallet-operations-guide.md#post-quantum-bitcoin-address-accounts">Account enrollment</a></p>
+    <p class="subtitle">Protocol v90 introduces opt-in hybrid signing for eligible Bitcoin-address accounts. Once the network activates v90 and enrollment is finalized, covered transactions require both secp256k1 and ML-DSA-65 signatures. Bitcoin balances follow Bitcoin’s own spending rules. <a href="wallet-operations-guide.md#post-quantum-bitcoin-address-accounts">Account enrollment</a></p>
     <div class="features">
       <div class="feature">
         <h3>Validator rotation</h3>
-        <p>Operators can rotate to hybrid Ed25519 and ML-DSA-65 validator keys after activation. Classical validator keys and the existing randomness beacon remain part of the migration plan. <a href="validator-operations-runbook.md#protocol-86-post-quantum-rotation">Validator runbook</a></p>
+        <p>Operators can rotate to hybrid Ed25519 and ML-DSA-65 validator keys after activation. Classical validator keys and the existing randomness beacon remain part of the migration plan. <a href="validator-operations-runbook.md#protocol-90-post-quantum-rotation">Validator runbook</a></p>
       </div>
       <div class="feature">
         <h3>Launch evidence</h3>
-        <p>The March 2026 checklist records an earlier release candidate. A v86 rollout needs its own rehearsal, activation decision, and operator evidence. <a href="mainnet-go-no-go-checklist.md">Release checklist</a></p>
+        <p>The new-chain checklist records NO-GO pending release-specific signoff. A v90 rollout needs a rehearsal, activation decision, and operator evidence. <a href="mainnet-go-no-go-checklist.md">Release checklist</a></p>
       </div>
     </div>
   </section>
@@ -525,7 +525,7 @@
       </a>
       <a class="doc-link" href="launch-readiness-gates.md">
         <strong>Launch Readiness Gates</strong>
-        <span>Current launch blockers split into repository and external tracks.</span>
+        <span>Release checks, dated decisions, and external evidence requirements.</span>
       </a>
       <a class="doc-link" href="mainnet-go-no-go-checklist.md">
         <strong>Mainnet Go / No-Go Checklist</strong>

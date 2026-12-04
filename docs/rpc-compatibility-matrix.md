@@ -68,7 +68,7 @@ Status legend:
 
 ## Bitcoin Infinity extensions
 
-The v85 Patoshi design defines `getpatoshistatus`, `patoshiunlock`, and `patoshistake` for v2 locks created at genesis. See [Patoshi owner operations](rpc-integration-playbook.md#patoshi-owner-operations) for parameters and signing commands.
+The v89 Patoshi design defines `getpatoshistatus`, `patoshiunlock`, and `patoshistake` for v2 locks created at genesis. See [Patoshi owner operations](rpc-integration-playbook.md#patoshi-owner-operations) for parameters and signing commands.
 
 ## Current caveats
 

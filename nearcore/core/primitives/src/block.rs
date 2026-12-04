@@ -1,7 +1,7 @@
 use crate::bandwidth_scheduler::BlockBandwidthRequests;
 use crate::block::BlockValidityError::{
-    InvalidChunkHeaderRoot, InvalidChunkMask, InvalidReceiptRoot, InvalidStateRoot,
-    InvalidTransactionRoot,
+    InvalidChunkHeaderRoot, InvalidChunkHeight, InvalidChunkMask, InvalidReceiptRoot,
+    InvalidStateRoot, InvalidTransactionRoot,
 };
 use crate::block_body::SpiceCoreStatements;
 use crate::block_body::{BlockBody, BlockBodyV1, ChunkEndorsementSignatures};
@@ -16,7 +16,11 @@ use crate::optimistic_block::OptimisticBlock;
 use crate::sharding::{ChunkHashHeight, ShardChunkHeader, ShardChunkHeaderV1};
 #[cfg(feature = "clock")]
 use crate::types::AccountId;
-use crate::types::{Balance, BlockExecutionResults, BlockHeight, EpochId, Gas};
+#[cfg(feature = "clock")]
+use crate::types::compute_chunk_execution_root;
+use crate::types::{
+    Balance, BlockExecutionResults, BlockHeight, EpochId, Gas, SpiceChunkEndorsementStats,
+};
 #[cfg(feature = "clock")]
 use crate::{
     stateless_validation::chunk_endorsements_bitmap::ChunkEndorsementsBitmap,
@@ -40,6 +44,12 @@ pub enum BlockValidityError {
     InvalidChunkHeaderRoot,
     InvalidTransactionRoot,
     InvalidChunkMask,
+    /// A chunk header was created at a height above the height of the block
+    /// that includes it.
+    InvalidChunkHeight {
+        height_created: BlockHeight,
+        block_height: BlockHeight,
+    },
 }
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, Eq, PartialEq, ProtocolSchema)]
@@ -98,9 +108,9 @@ impl Block {
         // We should not expect BlockV4 to have BlockBodyV1
         match body {
             BlockBody::V1(_) => {
-                panic!("Attempted to include BlockBodyV1 in new protocol version")
+                panic!("attempted to include BlockBodyV1 in new protocol version")
             }
-            _ => Block::BlockV4(BlockV4 { header, body }),
+            BlockBody::V2(_) | BlockBody::V3(_) => Block::BlockV4(BlockV4 { header, body }),
         }
     }
 
@@ -143,12 +153,12 @@ impl Block {
         let mut gas_limit = Gas::ZERO;
         for chunk in &chunks {
             if chunk.height_included() == height {
-                gas_used = gas_used.checked_add(chunk.prev_gas_used()).unwrap();
                 if spice_info.is_none() {
+                    gas_used = gas_used.checked_add(chunk.prev_gas_used()).unwrap();
                     prev_validator_proposals.extend(chunk.prev_validator_proposals());
                     gas_limit = gas_limit.checked_add(chunk.gas_limit()).unwrap();
+                    balance_burnt = balance_burnt.checked_add(chunk.prev_balance_burnt()).unwrap();
                 }
-                balance_burnt = balance_burnt.checked_add(chunk.prev_balance_burnt()).unwrap();
                 chunk_mask.push(true);
             } else {
                 chunk_mask.push(false);
@@ -162,27 +172,31 @@ impl Block {
                     },
                 ),
             );
+            balance_burnt = Self::compute_balance_burnt_from_certified_results_checked(
+                &spice_info.newly_certified_block_execution_results,
+            )
+            .unwrap();
         }
 
-        // TODO(spice): Use gas_used and other relevant fields from spice_info last
-        // certified block execution results.
-        if let Some(ref spice_info) = spice_info {
-            for (_shard_id, execution_result) in
-                &spice_info.last_certified_block_execution_results.0
-            {
-                gas_limit =
-                    gas_limit.checked_add(execution_result.chunk_extra.gas_limit()).unwrap();
-            }
+        let next_gas_price = if let Some(ref spice_info) = spice_info {
+            Self::compute_gas_price_from_certified_results_checked(
+                &spice_info.newly_certified_block_execution_results,
+                prev.next_gas_price(),
+                gas_price_adjustment_rate,
+                min_gas_price,
+                max_gas_price,
+            )
+        } else {
+            Self::compute_next_gas_price_checked(
+                prev.next_gas_price(),
+                gas_used,
+                gas_limit,
+                gas_price_adjustment_rate,
+                min_gas_price,
+                max_gas_price,
+            )
         }
-
-        let next_gas_price = Self::compute_next_gas_price(
-            prev.next_gas_price(),
-            gas_used,
-            gas_limit,
-            gas_price_adjustment_rate,
-            min_gas_price,
-            max_gas_price,
-        );
+        .unwrap();
 
         let new_total_supply = prev
             .total_supply()
@@ -220,7 +234,9 @@ impl Block {
             BlockHeader::BlockHeaderV3(_)
             | BlockHeader::BlockHeaderV4(_)
             | BlockHeader::BlockHeaderV5(_)
-            | BlockHeader::BlockHeaderV6(_) => {
+            | BlockHeader::BlockHeaderV6(_)
+            | BlockHeader::BlockHeaderV7(_)
+            | BlockHeader::BlockHeaderV8(_) => {
                 debug_assert_eq!(prev.block_ordinal() + 1, block_ordinal)
             }
         };
@@ -230,16 +246,24 @@ impl Block {
             chunk_mask.len(),
             "Chunk endorsements size is different from number of shards."
         );
-        // Generate from the chunk endorsement signatures a bitmap with the same number of shards and validator assignments per shard,
-        // where `Option<Signature>` is mapped to `true` and `None` is mapped to `false`.
-        let chunk_endorsements_bitmap = Some(ChunkEndorsementsBitmap::from_endorsements(
-            chunk_endorsements
-                .iter()
-                .map(|endorsements_for_shard| {
-                    endorsements_for_shard.iter().map(|e| e.is_some()).collect_vec()
-                })
-                .collect_vec(),
-        ));
+        let chunk_endorsements_bitmap = if spice_info.is_some() {
+            // With spice chunk endorsements are not included in blocks, so the header contains
+            // an empty bitmap for each shard.
+            // TODO(spice): Remove the chunk_endorsements field from the header after spice is
+            // released.
+            Some(ChunkEndorsementsBitmap::new(chunk_mask.len()))
+        } else {
+            // Generate from the chunk endorsement signatures a bitmap with the same number of shards and validator assignments per shard,
+            // where `Option<Signature>` is mapped to `true` and `None` is mapped to `false`.
+            Some(ChunkEndorsementsBitmap::from_endorsements(
+                chunk_endorsements
+                    .iter()
+                    .map(|endorsements_for_shard| {
+                        endorsements_for_shard.iter().map(|e| e.is_some()).collect_vec()
+                    })
+                    .collect_vec(),
+            ))
+        };
 
         let chunks_wrapper = Chunks::from_chunk_headers(&chunks, height);
         let prev_state_root = if spice_info.is_some() {
@@ -254,11 +278,19 @@ impl Block {
         let chunk_tx_root = chunks_wrapper.compute_chunk_tx_root();
         let outcome_root = chunks_wrapper.compute_outcome_root();
 
+        let prev_last_certified_block_epoch_id =
+            spice_info.as_ref().map(|info| info.prev_last_certified_block_epoch_id);
+        let spice_chunk_endorsement_stats =
+            spice_info.as_ref().map(|info| info.spice_chunk_endorsement_stats.clone());
         let body = if let Some(spice_info) = spice_info {
             BlockBody::new_for_spice(chunks, vrf_value, vrf_proof, spice_info.core_statements)
         } else {
             BlockBody::new(chunks, vrf_value, vrf_proof, chunk_endorsements)
         };
+
+        let chunk_execution_root = body.is_spice_block().then(|| {
+            compute_chunk_execution_root(body.spice_core_statements().iter_execution_results())
+        });
 
         let header = BlockHeader::new(
             current_protocol_version,
@@ -290,30 +322,69 @@ impl Block {
             prev.height(),
             chunk_endorsements_bitmap,
             shard_split,
+            prev_last_certified_block_epoch_id,
+            spice_chunk_endorsement_stats,
+            chunk_execution_root,
         );
 
         Self::new_block(header, body)
     }
 
+    #[deprecated(note = "use `verify_total_supply_checked` to avoid overflow panic")]
     pub fn verify_total_supply(
         &self,
         prev_total_supply: Balance,
         minted_amount: Option<Balance>,
     ) -> bool {
+        self.verify_total_supply_checked(prev_total_supply, minted_amount).unwrap()
+    }
+
+    pub fn verify_total_supply_checked(
+        &self,
+        prev_total_supply: Balance,
+        minted_amount: Option<Balance>,
+    ) -> Option<bool> {
         let mut balance_burnt = Balance::ZERO;
 
         for chunk in self.chunks().iter_new() {
-            balance_burnt = balance_burnt.checked_add(chunk.prev_balance_burnt()).unwrap();
+            balance_burnt = balance_burnt.checked_add(chunk.prev_balance_burnt())?;
         }
 
-        let new_total_supply = prev_total_supply
-            .checked_add(minted_amount.unwrap_or(Balance::ZERO))
-            .unwrap()
+        let Some(new_total_supply) = prev_total_supply
+            .checked_add(minted_amount.unwrap_or(Balance::ZERO))?
             .checked_sub(balance_burnt)
-            .unwrap();
-        self.header().total_supply() == new_total_supply
+        else {
+            // This corresponds to balance_burnt > prev_total_supply + minted_amount
+            // which indicates invalid balance burnt, not arithmetic overflow
+            return Some(false);
+        };
+        Some(self.header().total_supply() == new_total_supply)
     }
 
+    // TODO(spice): once spice v1 is released, deprecate `verify_total_supply_checked` in favor
+    // of this method (or fold this back in by making `newly_certified` mandatory).
+    pub fn verify_total_supply_checked_spice(
+        &self,
+        prev_total_supply: Balance,
+        minted_amount: Option<Balance>,
+        newly_certified_block_execution_results: &[BlockExecutionResults],
+    ) -> Option<bool> {
+        let balance_burnt = Self::compute_balance_burnt_from_certified_results_checked(
+            newly_certified_block_execution_results,
+        )?;
+
+        let Some(new_total_supply) = prev_total_supply
+            .checked_add(minted_amount.unwrap_or(Balance::ZERO))?
+            .checked_sub(balance_burnt)
+        else {
+            // This corresponds to balance_burnt > prev_total_supply + minted_amount
+            // which indicates invalid balance burnt, not arithmetic overflow
+            return Some(false);
+        };
+        Some(self.header().total_supply() == new_total_supply)
+    }
+
+    #[deprecated(note = "use `verify_gas_price_checked` to avoid overflow panic")]
     pub fn verify_gas_price(
         &self,
         gas_price: Balance,
@@ -321,30 +392,54 @@ impl Block {
         max_gas_price: Balance,
         gas_price_adjustment_rate: Rational32,
         // TODO(spice): Once spice v1 is released remove Option.
-        last_certified_block_execution_results: Option<&BlockExecutionResults>,
+        newly_certified_block_execution_results: Option<&[BlockExecutionResults]>,
     ) -> bool {
-        let gas_used = self.chunks().compute_gas_used();
-        let gas_limit = if let Some(last_certified_block_execution_results) =
-            last_certified_block_execution_results
-        {
-            last_certified_block_execution_results.compute_gas_limit()
-        } else {
-            self.chunks().compute_gas_limit()
-        };
-        let expected_price = Self::compute_next_gas_price(
+        self.verify_gas_price_checked(
             gas_price,
-            gas_used,
-            gas_limit,
-            gas_price_adjustment_rate,
             min_gas_price,
             max_gas_price,
-        );
-        self.header().next_gas_price() == expected_price
+            gas_price_adjustment_rate,
+            newly_certified_block_execution_results,
+        )
+        .unwrap()
+    }
+
+    pub fn verify_gas_price_checked(
+        &self,
+        gas_price: Balance,
+        min_gas_price: Balance,
+        max_gas_price: Balance,
+        gas_price_adjustment_rate: Rational32,
+        // TODO(spice): Once spice v1 is released remove Option.
+        newly_certified_block_execution_results: Option<&[BlockExecutionResults]>,
+    ) -> Option<bool> {
+        let expected_price = if let Some(results) = newly_certified_block_execution_results {
+            Self::compute_gas_price_from_certified_results_checked(
+                results,
+                gas_price,
+                gas_price_adjustment_rate,
+                min_gas_price,
+                max_gas_price,
+            )?
+        } else {
+            let gas_used = self.chunks().compute_gas_used_checked()?;
+            let gas_limit = self.chunks().compute_gas_limit_checked()?;
+            Self::compute_next_gas_price_checked(
+                gas_price,
+                gas_used,
+                gas_limit,
+                gas_price_adjustment_rate,
+                min_gas_price,
+                max_gas_price,
+            )?
+        };
+        Some(self.header().next_gas_price() == expected_price)
     }
 
     /// Computes gas price for applying chunks in the next block according to the formula:
     ///   next_gas_price = gas_price * (1 + (gas_used/gas_limit - 1/2) * adjustment_rate)
     /// and clamped between min_gas_price and max_gas_price.
+    #[deprecated(note = "use `compute_next_gas_price_checked` to avoid overflow panic")]
     pub fn compute_next_gas_price(
         gas_price: Balance,
         gas_used: Gas,
@@ -353,9 +448,28 @@ impl Block {
         min_gas_price: Balance,
         max_gas_price: Balance,
     ) -> Balance {
+        Self::compute_next_gas_price_checked(
+            gas_price,
+            gas_used,
+            gas_limit,
+            gas_price_adjustment_rate,
+            min_gas_price,
+            max_gas_price,
+        )
+        .unwrap()
+    }
+
+    pub fn compute_next_gas_price_checked(
+        gas_price: Balance,
+        gas_used: Gas,
+        gas_limit: Gas,
+        gas_price_adjustment_rate: Rational32,
+        min_gas_price: Balance,
+        max_gas_price: Balance,
+    ) -> Option<Balance> {
         // If block was skipped, the price does not change.
         if gas_limit == Gas::ZERO {
-            return gas_price;
+            return Some(gas_price);
         }
 
         let gas_used = u128::from(gas_used.as_gas());
@@ -365,21 +479,52 @@ impl Block {
 
         // This number can never be negative as long as gas_used <= gas_limit and
         // adjustment_rate_numer <= adjustment_rate_denom.
-        let numerator = 2 * adjustment_rate_denom * gas_limit
-            + 2 * adjustment_rate_numer * gas_used
-            - adjustment_rate_numer * gas_limit;
-        let denominator = 2 * adjustment_rate_denom * gas_limit;
+        let numerator = 2u128
+            .checked_mul(adjustment_rate_denom)?
+            .checked_mul(gas_limit)?
+            .checked_add(2u128.checked_mul(adjustment_rate_numer)?.checked_mul(gas_used)?)?
+            .checked_sub(adjustment_rate_numer.checked_mul(gas_limit)?)?;
+        let denominator = 2u128.checked_mul(adjustment_rate_denom)?.checked_mul(gas_limit)?;
         let next_gas_price =
             U256::from(gas_price.as_yoctonear()) * U256::from(numerator) / U256::from(denominator);
 
-        Balance::from_yoctonear(
+        Some(Balance::from_yoctonear(
             next_gas_price
                 .clamp(
                     U256::from(min_gas_price.as_yoctonear()),
                     U256::from(max_gas_price.as_yoctonear()),
                 )
                 .as_u128(),
-        )
+        ))
+    }
+
+    fn compute_gas_price_from_certified_results_checked(
+        results: &[BlockExecutionResults],
+        initial_gas_price: Balance,
+        gas_price_adjustment_rate: Rational32,
+        min_gas_price: Balance,
+        max_gas_price: Balance,
+    ) -> Option<Balance> {
+        let mut gas_price = initial_gas_price;
+        for block_results in results {
+            gas_price = Self::compute_next_gas_price_checked(
+                gas_price,
+                block_results.compute_gas_used_checked()?,
+                block_results.compute_gas_limit_checked()?,
+                gas_price_adjustment_rate,
+                min_gas_price,
+                max_gas_price,
+            )?;
+        }
+        Some(gas_price)
+    }
+
+    fn compute_balance_burnt_from_certified_results_checked(
+        results: &[BlockExecutionResults],
+    ) -> Option<Balance> {
+        results.iter().try_fold(Balance::ZERO, |acc, block_results| {
+            acc.checked_add(block_results.compute_balance_burnt_checked()?)
+        })
     }
 
     pub fn validate_chunk_header_proof(
@@ -404,7 +549,7 @@ impl Block {
         }
     }
 
-    pub fn chunks(&self) -> Chunks {
+    pub fn chunks(&self) -> Chunks<'_> {
         Chunks::new(&self)
     }
 
@@ -518,13 +663,26 @@ impl Block {
             return Err(InvalidChunkMask);
         }
 
+        // A chunk can only be included at or after the height it was created for.
+        let block_height = self.header().height();
+        for chunk in self.chunks().iter() {
+            let height_created = chunk.height_created();
+            if height_created > block_height {
+                return Err(InvalidChunkHeight { height_created, block_height });
+            }
+        }
+
         Ok(())
     }
 }
 
 pub struct SpiceNewBlockProductionInfo {
     pub core_statements: SpiceCoreStatements,
-    pub last_certified_block_execution_results: BlockExecutionResults,
+    pub newly_certified_block_execution_results: Vec<BlockExecutionResults>,
+    pub prev_last_certified_block_epoch_id: EpochId,
+    /// Accumulated per-validator endorsement stats for the epoch; non-empty
+    /// only on the last block of an epoch.
+    pub spice_chunk_endorsement_stats: Vec<SpiceChunkEndorsementStats>,
 }
 
 /// Distinguishes between new and old chunks.
@@ -702,13 +860,22 @@ impl<'a> Chunks<'a> {
         merklize(&self.iter().map(|chunk| *chunk.prev_outcome_root()).collect_vec()).0
     }
 
+    #[deprecated(note = "use `compute_gas_used_checked` to avoid overflow panic")]
     pub fn compute_gas_used(&self) -> Gas {
-        self.iter_new()
-            .fold(Gas::ZERO, |acc, chunk| acc.checked_add(chunk.prev_gas_used()).unwrap())
+        self.compute_gas_used_checked().unwrap()
     }
 
+    pub fn compute_gas_used_checked(&self) -> Option<Gas> {
+        self.iter_new().try_fold(Gas::ZERO, |acc, chunk| acc.checked_add(chunk.prev_gas_used()))
+    }
+
+    #[deprecated(note = "use `compute_gas_limit_checked` to avoid overflow panic")]
     pub fn compute_gas_limit(&self) -> Gas {
-        self.iter_new().fold(Gas::ZERO, |acc, chunk| acc.checked_add(chunk.gas_limit()).unwrap())
+        self.compute_gas_limit_checked().unwrap()
+    }
+
+    pub fn compute_gas_limit_checked(&self) -> Option<Gas> {
+        self.iter_new().try_fold(Gas::ZERO, |acc, chunk| acc.checked_add(chunk.gas_limit()))
     }
 }
 

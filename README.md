@@ -4,7 +4,7 @@ Bitcoin Infinity uses nearcore’s proof-of-stake runtime to execute transfers a
 
 The checked-in testnet configuration uses one validator and one shard. Public network deployment, validator distribution, and measured finality depend on the particular network. [Documentation](https://jayzalowitz.github.io/bitcoin-infinity/) · [Quick start](QUICKSTART.md) · [Architecture](docs/architecture-overview.md)
 
-[Hybrid RPC TLS](docs/rpc-integration-playbook.md#remote-rpc-over-hybrid-tls-13) · [Post-quantum accounts](docs/wallet-operations-guide.md#post-quantum-bitcoin-address-accounts) · [Validator rotation](docs/validator-operations-runbook.md#protocol-86-post-quantum-rotation)
+[Hybrid RPC TLS](docs/rpc-integration-playbook.md#remote-rpc-over-hybrid-tls-13) · [Post-quantum accounts](docs/wallet-operations-guide.md#post-quantum-bitcoin-address-accounts) · [Validator rotation](docs/validator-operations-runbook.md#protocol-90-post-quantum-rotation)
 
 ## Repository structure
 
@@ -151,7 +151,7 @@ bash -n scripts/benchmark/run_tps_profiles.sh
 ./scripts/launch/check_issue1_core_goals.sh
 
 # Genesis determinism verification (launch gate #9)
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 
 # Direct genesis supply reconciliation (launch gate #10 evidence primitive)
 cargo run -q -p bitinfinity-tools -- verify-genesis --genesis /path/to/genesis.json --json-out /tmp/genesis-verify.json
@@ -229,7 +229,7 @@ cargo +nightly fuzz run fuzz_tx_hex -- -runs=100
 cargo +nightly fuzz run fuzz_tx_translator -- -runs=100
 ```
 
-CI runs short fuzz smoke in `.github/workflows/ci.yml` and scheduled matrix fuzz in `.github/workflows/nightly-fuzz.yml`.
+CI runs short fuzz smoke tests. The repository also defines a scheduled fuzz workflow in `.github/workflows/nightly-fuzz.yml`.
 CI also runs a benchmark-runner dry-run smoke check in `.github/workflows/ci.yml`.
 
 ## TPS Benchmarking
@@ -257,8 +257,8 @@ On March 5, 2026, the single-shard, 20-second baseline targeted 1,000 TPS and re
 ## Key design decisions
 
 - **Bitcoin addresses as NEAR account IDs**: `near-account-id` accepts P2PKH, P2SH, P2WPKH, P2WSH, and P2TR addresses natively
-- **secp256k1 in nearcore**: transactions signed with Bitcoin keys are verified via pubkey recovery + address derivation before any action executes
-- **Patoshi balance floor**. Genesis uses an optional CSV of heuristically attributed Bitcoin addresses to tag accounts. Each match keeps its original address and full snapshot allocation in BIT. The CSV supplies address labels only, and the fix applies to newly generated genesis files. Under the v85 design, the original owner signs an unlock request for a v2 lock. A separate funded wallet submits it and pays the fee. Unlock takes at least seven elapsed days, measured by consensus block timestamps. The epoch sweep credits the foundation account with available liquid BIT above the floor. See [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy).
+- **Bitcoin-address authorization**. The first-use path can recover a secp256k1 public key and check the derived address. Protocol v90 adds hybrid authorization for enrolled accounts.
+- **Patoshi balance floor**. Genesis uses an optional CSV of heuristically attributed Bitcoin addresses to tag accounts. Each match keeps its original address and full snapshot allocation in BIT. The CSV supplies address labels only, and the fix applies to newly generated genesis files. Under the v89 design, the original owner signs an unlock request for a v2 lock. A separate funded wallet submits it and pays the fee. Unlock takes at least seven elapsed days, measured by consensus block timestamps. The epoch sweep credits the foundation account with available liquid BIT above the floor. See [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy).
 - **Supply and rewards**. Genesis totals the initial allocations. The epoch reward calculator uses supply, epoch duration, and the configured inflation rate. A lifetime cap of 21 million BIT is a design goal. [Supply calculation](docs/tokenomics-and-governance.md)
 - **The finney**. One finney is 10⁸ yoctoBIT. In the genesis conversion, one Bitcoin satoshi maps to 10⁸ finneys (10¹⁶ yoctoBIT).
 

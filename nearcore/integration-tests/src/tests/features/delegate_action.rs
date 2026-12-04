@@ -3,6 +3,10 @@
 //! NEP: https://github.com/near/NEPs/pull/366
 //! This is the module for its integration tests.
 
+use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
+use crate::env::test_env::TestEnv;
+use crate::node::{Node, RuntimeNode};
+use crate::tests::standard_cases::fee_helper;
 use near_chain_configs::Genesis;
 use near_crypto::{KeyType, PublicKey};
 use near_parameters::ActionCosts;
@@ -31,11 +35,6 @@ use testlib::runtime_utils::{
     add_account_with_access_key, add_contract, add_test_contract, alice_account, bob_account,
     carol_account, eve_dot_alice_account,
 };
-
-use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
-use crate::env::test_env::TestEnv;
-use crate::node::{Node, RuntimeNode};
-use crate::tests::standard_cases::fee_helper;
 
 /// For test adding a function access key with allowance.
 const INITIAL_ALLOWANCE: Balance = Balance::from_near(1);
@@ -109,8 +108,8 @@ fn check_meta_tx_execution(
         AccountType::NearDeterministicAccount => {
             panic!("NEAR deterministic accounts usually have no access key");
         }
-        AccountType::BtcImplicitAccount => {
-            panic!("BTC-implicit accounts have no access key (auto-registered on first spend)");
+        AccountType::BtcImplicitAccount | AccountType::UniversalAccount => {
+            panic!("this test helper requires an implicit receiver with an initial access key");
         }
         AccountType::NamedAccount => PublicKey::from_seed(KeyType::ED25519, sender.as_ref()),
     };
@@ -232,7 +231,8 @@ fn check_meta_tx_fn_call(
                 .checked_mul(msg_len)
                 .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .gas;
     // static execution gas burnt in the same receipt as the function calls but
     // it doesn't contribute to the contract reward
     let static_exec_gas = fee_helper
@@ -256,7 +256,8 @@ fn check_meta_tx_fn_call(
                 .checked_mul(msg_len)
                 .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .gas;
 
     // calculate contract rewards as reward("gas burnt in fn call receipt" - "static exec costs")
     let gas_burnt_for_function_call =
@@ -952,9 +953,9 @@ fn meta_tx_create_and_use_eth_implicit_account() {
 /// pays for the storage and the user could delete the account and cash in,
 /// hence this workflow is not ideal from all circumstances.
 ///
-/// Using the account should only work for NEAR-implicit accounts,
-/// as ETH-implicit accounts do not have access keys
-/// and they can only be used by calling associated smart contract.
+/// Using the account should only work for NEAR-implicit accounts. The other implicit
+/// kinds get no access key from the transfer, so they are reachable only through the
+/// contract or state init behind them.
 fn meta_tx_create_implicit_account(new_account: AccountId) {
     let relayer = bob_account();
     let sender = alice_account();
@@ -970,8 +971,8 @@ fn meta_tx_create_implicit_account(new_account: AccountId) {
         AccountType::NearDeterministicAccount => Balance::ZERO,
         // ETH-implicit accounts fit within zero-balance account limit.
         AccountType::EthImplicitAccount => Balance::ZERO,
-        // BTC-implicit accounts fit within zero-balance account limit.
-        AccountType::BtcImplicitAccount => Balance::ZERO,
+        // Universal accounts fit within zero-balance account limit.
+        AccountType::BtcImplicitAccount | AccountType::UniversalAccount => Balance::ZERO,
         AccountType::NamedAccount => panic!("must be implicit"),
     };
     let actions = vec![Action::Transfer(TransferAction { deposit: initial_amount })];
@@ -980,7 +981,7 @@ fn meta_tx_create_implicit_account(new_account: AccountId) {
         AccountType::NearImplicitAccount => fee_helper.create_account_transfer_full_key_cost(),
         AccountType::NearDeterministicAccount => fee_helper.create_account_transfer_cost(),
         AccountType::EthImplicitAccount => fee_helper.create_account_transfer_cost(),
-        AccountType::BtcImplicitAccount => fee_helper.create_account_transfer_cost(),
+        AccountType::BtcImplicitAccount | AccountType::UniversalAccount => fee_helper.create_account_transfer_cost(),
         AccountType::NamedAccount => panic!("must be implicit"),
     };
     check_meta_tx_no_fn_call(
@@ -1001,8 +1002,9 @@ fn meta_tx_create_implicit_account(new_account: AccountId) {
     if new_account.get_account_type() == AccountType::EthImplicitAccount
         || new_account.get_account_type() == AccountType::NearDeterministicAccount
         || new_account.get_account_type() == AccountType::BtcImplicitAccount
+        || new_account.get_account_type() == AccountType::UniversalAccount
     {
-        // ETH-implicit account must not have access key added.
+        // The transfer must not add an access key to such an account.
         assert!(node.user().is_locked(&new_account).unwrap());
         // We will not attempt to make a transfer from this account.
         return;

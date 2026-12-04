@@ -7,7 +7,7 @@ use near_parameters::{ActionCosts, RuntimeConfig};
 use near_primitives::bandwidth_scheduler::{
     BandwidthRequest, BandwidthRequests, BandwidthRequestsV1, BandwidthSchedulerParams,
 };
-use near_primitives::chunk_apply_stats::{ChunkApplyStatsV0, ReceiptSinkStats, ReceiptsStats};
+use near_primitives::chunk_apply_stats::{ChunkApplyStatsV1, ReceiptSinkStats, ReceiptsStats};
 use near_primitives::congestion_info::{CongestionControl, CongestionInfo, CongestionInfoV1};
 use near_primitives::errors::{IntegerOverflowError, RuntimeError};
 use near_primitives::receipt::{
@@ -16,6 +16,7 @@ use near_primitives::receipt::{
 };
 use near_primitives::shard_layout::ShardLayout;
 use near_primitives::types::{EpochId, EpochInfoProvider, Gas, ShardId};
+use near_primitives::version::ProtocolFeature;
 use near_store::trie::outgoing_metadata::{OutgoingMetadatas, ReceiptGroupsConfig};
 use near_store::trie::receipts_column_helper::{
     DelayedReceiptQueue, ShardsOutgoingReceiptBuffer, TrieQueue,
@@ -205,7 +206,7 @@ impl ReceiptSink {
         trie: &dyn TrieAccess,
         shard_layout: &ShardLayout,
         side_effects: bool,
-        stats: &mut ChunkApplyStatsV0,
+        stats: &mut ChunkApplyStatsV1,
     ) -> Result<BandwidthRequests, StorageError> {
         match self {
             ReceiptSink::V2(sink_with_info) => sink_with_info.sink.generate_bandwidth_requests(
@@ -439,11 +440,18 @@ impl ReceiptSinkV2 {
             OutgoingLimit { gas: default_gas_limit, size: default_size_limit };
         let forward_limit = outgoing_limit.entry(shard).or_insert(default_outgoing_limit);
 
-        if forward_limit.gas >= gas && forward_limit.size >= size {
+        let admission_gas = if ProtocolFeature::ClampOutgoingGasAdmission
+            .enabled(apply_state.current_protocol_version)
+        {
+            gas.min(apply_state.config.congestion_control_config.allowed_shard_outgoing_gas)
+        } else {
+            gas
+        };
+
+        if forward_limit.gas >= admission_gas && forward_limit.size >= size {
             tracing::trace!(target: "runtime", ?shard, receipt_id=?receipt.receipt_id(), "forwarding buffered receipt");
             outgoing_receipts.push(receipt);
-            // underflow impossible: checked forward_limit > gas/size_to_forward above
-            forward_limit.gas = forward_limit.gas.checked_sub(gas).unwrap();
+            forward_limit.gas = forward_limit.gas.saturating_sub(gas);
             forward_limit.size -= size;
             stats.forwarded_receipts.entry(shard).or_default().add_receipt(size, gas);
 
@@ -497,7 +505,7 @@ impl ReceiptSinkV2 {
         trie: &dyn TrieAccess,
         shard_layout: &ShardLayout,
         side_effects: bool,
-        stats: &mut ChunkApplyStatsV0,
+        stats: &mut ChunkApplyStatsV1,
     ) -> Result<BandwidthRequests, StorageError> {
         let params = &self.bandwidth_scheduler_output.params;
 
@@ -712,11 +720,12 @@ fn action_receipt_congestion_gas(
 ) -> Result<Gas, IntegerOverflowError> {
     let prepaid_exec_gas =
         total_prepaid_exec_fees(config, &action_receipt.actions(), receipt.receiver_id())?
-            .checked_add(config.fees.fee(ActionCosts::new_action_receipt).exec_fee())
+            .gas
+            .checked_add(config.fees.fee(ActionCosts::new_action_receipt).exec_fee().gas)
             .ok_or(IntegerOverflowError)?;
     // account for gas guaranteed to be used for creating new receipts
-    let prepaid_send_gas = total_prepaid_send_fees(config, &action_receipt.actions())?;
-    let prepaid_gas = prepaid_exec_gas.checked_add_result(prepaid_send_gas)?;
+    let prepaid_send_cost = total_prepaid_send_fees(config, &action_receipt.actions())?;
+    let prepaid_gas = prepaid_exec_gas.checked_add_result(prepaid_send_cost.gas)?;
 
     // account for gas potentially used for dynamic execution
     let gas_attached_to_fns = total_prepaid_gas(&action_receipt.actions())?;
@@ -858,11 +867,11 @@ impl<'a> DelayedReceiptQueueWrapper<'a> {
 
     // With ReshardingV3, it's possible for a chunk to have delayed receipts that technically
     // belong to the sibling shard before a resharding event.
-    // Here, we filter all the receipts that don't belong to the current shard_id.
+    // Here, we answer whether a receipt belongs to the current shard_id.
     //
-    // The function follows the guidelines of standard iterator filter function
-    // We return true if we should retain the receipt and false if we should filter it.
-    fn receipt_filter_fn(&self, receipt: &ReceiptOrStateStoredReceipt) -> bool {
+    // TODO(perf) - read the shard layout once per queue read, not per receipt,
+    // to avoid cloning it every time.
+    fn is_for_this_shard(&self, receipt: &ReceiptOrStateStoredReceipt) -> bool {
         let shard_layout = self.epoch_info_provider.shard_layout(&self.epoch_id).unwrap();
         let receipt_shard_id = receipt.get_receipt().receiver_shard_id(&shard_layout).unwrap();
         receipt_shard_id == self.shard_id
@@ -872,7 +881,7 @@ impl<'a> DelayedReceiptQueueWrapper<'a> {
         &mut self,
         trie_update: &mut TrieUpdate,
         config: &RuntimeConfig,
-    ) -> Result<Option<ReceiptOrStateStoredReceipt>, RuntimeError> {
+    ) -> Result<Option<ReceiptOrStateStoredReceipt<'_>>, RuntimeError> {
         // While processing receipts, we need to keep track of the gas and bytes
         // even for receipts that may be filtered out due to a resharding event
         loop {
@@ -893,21 +902,25 @@ impl<'a> DelayedReceiptQueueWrapper<'a> {
                 .ok_or(IntegerOverflowError)?;
 
             // Track gas and bytes for receipt above and return only receipt that belong to the shard.
-            if self.receipt_filter_fn(&receipt) {
+            if self.is_for_this_shard(&receipt) {
                 return Ok(Some(receipt));
             }
         }
         Ok(None)
     }
 
+    /// Yields one item per queue entry read, so that a caller which bounds how
+    /// many entries it reads counts the entries left to a sibling shard too.
     pub(crate) fn peek_iter(
         &'a self,
         trie_update: &'a TrieUpdate,
-    ) -> impl Iterator<Item = ReceiptOrStateStoredReceipt<'static>> + 'a {
-        self.queue
-            .iter(trie_update, false)
-            .map_while(Result::ok)
-            .filter(|receipt| self.receipt_filter_fn(receipt))
+    ) -> impl Iterator<Item = IteratedReceipt<ReceiptOrStateStoredReceipt<'static>>> + 'a {
+        self.queue.iter(trie_update, false).map_while(Result::ok).map(|receipt| {
+            match self.is_for_this_shard(&receipt) {
+                true => IteratedReceipt::ForThisShard(receipt),
+                false => IteratedReceipt::ForOtherShard,
+            }
+        })
     }
 
     /// This function returns the maximum length of the delayed receipt queue.
@@ -929,6 +942,15 @@ impl<'a> DelayedReceiptQueueWrapper<'a> {
         congestion.remove_receipt_bytes(self.removed_delayed_bytes)?;
         Ok(())
     }
+}
+
+/// One entry read from a receipt source.
+///
+/// A resharding leaves the delayed receipt queue of the parent in both children, so
+/// an entry read from the queue can belong to the sibling shard.
+pub(crate) enum IteratedReceipt<R> {
+    ForThisShard(R),
+    ForOtherShard,
 }
 
 /// Get the receipt size from the receipt that was retrieved from the state.

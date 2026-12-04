@@ -6,7 +6,7 @@ Bitcoin Infinity uses supported Bitcoin addresses as account IDs in a nearcore-b
 
 - Keep Bitcoin address/key UX intact.
 - Measure transaction inclusion under defined workloads and document finality separately.
-- Preserve a hard 21M supply model.
+- Target a lifetime supply limit of 21 million BIT.
 - Expose Bitcoin Core-compatible RPC surfaces for existing wallet workflows.
 
 ## System Components
@@ -36,11 +36,11 @@ Bitcoin Infinity supports Bitcoin address formats as account identifiers:
 - P2WSH (`bc1q...` script hash variants)
 - P2TR (`bc1p...`)
 
-The account validation path is centralized in the `near-account-id` fork and runtime checks.
+The account-ID parser can recognize script-hash and Taproot addresses. The original-owner proof checks canonical mainnet P2PKH and P2WPKH addresses by deriving them from a public key.
 
 ## Signature Model
 
-- Signatures remain secp256k1-based.
+- Classical Bitcoin-address ownership uses secp256k1. Protocol v90 adds opt-in ML-DSA-65 signatures alongside secp256k1 for eligible accounts.
 - Runtime paths recover/verify key material against Bitcoin-form account identifiers.
 - Wallet-facing signing flows are exposed through adapted Bitcoin RPC methods.
 
@@ -54,7 +54,7 @@ See [Tokenomics and Governance](tokenomics-and-governance.md) for details.
 
 ## Protocol Limits
 
-Parameters for the checked-in protocol 84 testnet fixture include:
+Parameters for the checked-in protocol 88 testnet fixture include:
 
 - Gas limit per chunk: 1,000 Tgas
 - Max transaction size: 1.5 MiB

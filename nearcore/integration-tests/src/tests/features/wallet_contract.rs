@@ -1,3 +1,6 @@
+use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
+use crate::env::test_env::TestEnv;
+use crate::utils::process_blocks::produce_blocks_from_height;
 use assert_matches::assert_matches;
 use aurora_engine_transactions::EthTransactionKind;
 use aurora_engine_transactions::eip_2930::Transaction2930;
@@ -8,6 +11,7 @@ use near_client::ProcessTxResponse;
 use near_crypto::{InMemorySigner, KeyType, PublicKey, SecretKey, Signer};
 use near_primitives::account::id::AccountIdRef;
 use near_primitives::account::{AccessKeyPermission, FunctionCallPermission};
+use near_primitives::action::GlobalContractDeployMode;
 use near_primitives::errors::{InvalidAccessKeyError, InvalidTxError};
 use near_primitives::test_utils::{create_user_test_signer, eth_implicit_test_account};
 use near_primitives::transaction::{
@@ -21,15 +25,12 @@ use near_primitives::views::{
 };
 use near_primitives_core::{account::AccessKey, types::BlockHeight};
 use near_store::ShardUId;
-use near_vm_runner::ContractCode;
-use near_wallet_contract::{wallet_contract, wallet_contract_magic_bytes};
+use near_wallet_contract::{
+    eth_wallet_global_contract_hash, wallet_contract, wallet_contract_magic_bytes,
+};
 use node_runtime::ZERO_BALANCE_ACCOUNT_STORAGE_LIMIT;
 use node_runtime::config::total_prepaid_gas;
 use testlib::runtime_utils::{alice_account, bob_account};
-
-use crate::env::nightshade_setup::TestEnvNightshadeSetupExt;
-use crate::env::test_env::TestEnv;
-use crate::utils::process_blocks::produce_blocks_from_height;
 
 /// Try to process tx in the next blocks, check that tx and all generated receipts succeed.
 /// Return height of the next block.
@@ -114,27 +115,14 @@ fn test_eth_implicit_account_creation() {
         env.produce_block(0, i);
     }
 
-    let magic_bytes = wallet_contract_magic_bytes(chain_id);
-
     // Verify the ETH-implicit account has zero balance and appropriate code hash.
     // Check that the account storage fits within zero balance account limit.
-    let request = QueryRequest::ViewAccount { account_id: eth_implicit_account_id.clone() };
+    let request = QueryRequest::ViewAccount { account_id: eth_implicit_account_id };
     match view_request(&env, request).kind {
         QueryResponseKind::ViewAccount(view) => {
             assert!(view.amount.is_zero());
-            assert_eq!(view.code_hash, *magic_bytes.hash());
+            assert_eq!(view.global_contract_hash, Some(eth_wallet_global_contract_hash(chain_id)));
             assert!(view.storage_usage <= ZERO_BALANCE_ACCOUNT_STORAGE_LIMIT)
-        }
-        _ => panic!("wrong query response"),
-    }
-
-    // Verify that contract code deployed to the ETH-implicit account is near[wallet contract hash].
-    let request = QueryRequest::ViewCode { account_id: eth_implicit_account_id };
-    match view_request(&env, request).kind {
-        QueryResponseKind::ViewCode(view) => {
-            let contract_code = ContractCode::new(view.code, None);
-            assert_eq!(contract_code.hash(), magic_bytes.hash());
-            assert_eq!(contract_code.code(), magic_bytes.code());
         }
         _ => panic!("wrong query response"),
     }
@@ -142,8 +130,6 @@ fn test_eth_implicit_account_creation() {
 
 /// Test that transactions from ETH-implicit accounts are rejected.
 #[test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 fn test_transaction_from_eth_implicit_account_fail() {
     let genesis = Genesis::test(vec!["test0".parse().unwrap(), "test1".parse().unwrap()], 1);
     let mut env = TestEnv::builder(&genesis.config).nightshade_runtimes(&genesis).build();
@@ -244,6 +230,7 @@ fn test_wallet_contract_interaction() {
     let mut env = TestEnv::builder(&genesis.config).nightshade_runtimes(&genesis).build();
 
     let genesis_block = env.clients[0].chain.get_block_by_height(0).unwrap();
+    let chain_id = &genesis.config.chain_id;
     let mut height = 1;
     let blocks_number = 10;
 
@@ -254,6 +241,19 @@ fn test_wallet_contract_interaction() {
         NearSigner { account_id: &relayer, signer: create_user_test_signer(&relayer) };
     // Bob will receive a $NEAR transfer from the eth implicit account
     let receiver = bob_account();
+
+    // Deploy the wallet contract as a global contract for ETH implicit accounts.
+    let magic_bytes = wallet_contract_magic_bytes(chain_id);
+    let wallet_code = wallet_contract(*magic_bytes.hash()).unwrap();
+    let deploy_tx = SignedTransaction::deploy_global_contract(
+        1,
+        relayer.clone(),
+        wallet_code.code().to_vec(),
+        &relayer_signer.signer,
+        *genesis_block.hash(),
+        GlobalContractDeployMode::CodeHash,
+    );
+    height = check_tx_processing(&mut env, deploy_tx, height, blocks_number);
 
     // Generate an eth implicit account for the user
     let secret_key = SecretKey::from_seed(KeyType::SECP256K1, "test");
@@ -266,8 +266,9 @@ fn test_wallet_contract_interaction() {
     let deposit_for_account_creation = Balance::from_near(1);
     let actions = vec![Action::Transfer(TransferAction { deposit: deposit_for_account_creation })];
     let block_hash = *genesis_block.hash();
+    let nonce = 2;
     let signed_transaction = SignedTransaction::from_actions(
-        1,
+        nonce,
         relayer.clone(),
         eth_implicit_account.clone(),
         &relayer_signer.signer.clone().into(),
@@ -428,8 +429,10 @@ fn abi_encode(target: String, action: Action) -> Vec<u8> {
             let (public_key_kind, public_key) = match add_key.public_key {
                 PublicKey::ED25519(key) => (0, key.as_ref().to_vec()),
                 PublicKey::SECP256K1(key) => (1, key.as_ref().to_vec()),
-                PublicKey::Ed25519MlDsa65(_) => {
-                    panic!("hybrid keys are outside the EVM wallet ABI")
+                // ETH-style wallet contracts cover ed25519/secp256k1 only;
+                // ML-DSA-65 access keys do not flow through this path.
+                PublicKey::Ed25519MlDsa65(_) | PublicKey::MLDSA65(_) => {
+                    panic!("the ETH wallet contract ABI supports only ed25519 and secp256k1")
                 }
             };
             let nonce = add_key.access_key.nonce;

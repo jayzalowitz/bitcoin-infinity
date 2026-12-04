@@ -1,8 +1,3 @@
-use near_async::time::Clock;
-use near_store::trie::AccessOptions;
-use rand::Rng;
-use std::sync::Arc;
-
 use crate::ChainStoreAccess;
 use crate::chain::Chain;
 use crate::garbage_collection::GCMode;
@@ -11,7 +6,7 @@ use crate::test_utils::{
     get_chain_with_num_shards,
 };
 use crate::types::Tip;
-
+use near_async::time::Clock;
 use near_chain_configs::{DEFAULT_GC_NUM_EPOCHS_TO_KEEP, GCConfig};
 use near_epoch_manager::EpochManagerAdapter;
 use near_primitives::block::Block;
@@ -21,9 +16,12 @@ use near_primitives::shard_layout::ShardUId;
 use near_primitives::test_utils::{TestBlockBuilder, create_test_signer};
 use near_primitives::types::{BlockHeight, StateRoot};
 use near_primitives::validator_signer::ValidatorSigner;
-use near_primitives::version::PROTOCOL_VERSION;
+use near_primitives::version::{PROTOCOL_VERSION, ProtocolFeature};
 use near_store::test_utils::gen_changes;
+use near_store::trie::AccessOptions;
 use near_store::{ShardTries, Trie, WrappedTrieChanges};
+use rand::Rng;
+use std::sync::Arc;
 
 // Build a chain of num_blocks on top of prev_block
 fn do_fork(
@@ -688,8 +686,9 @@ fn test_fork_far_away_from_epoch_end() {
 /// collected while the blocks that are ahead of it should not.
 #[test]
 fn test_clear_old_data() {
+    let epoch_length: u64 = 2;
     let max_height = 14usize;
-    let mut chain = get_chain_with_epoch_length(Clock::real(), 1);
+    let mut chain = get_chain_with_epoch_length(Clock::real(), epoch_length);
     let epoch_manager = chain.epoch_manager.clone();
     let genesis = chain.get_block_by_height(0).unwrap();
     let signer = Arc::new(create_test_signer("test1"));
@@ -710,7 +709,8 @@ fn test_clear_old_data() {
 
     for i in 0..=max_height {
         println!("height = {} hash = {}", i, blocks[i].hash());
-        let expected_removed = i < max_height - DEFAULT_GC_NUM_EPOCHS_TO_KEEP as usize;
+        let expected_removed =
+            (i as u64) < max_height as u64 - DEFAULT_GC_NUM_EPOCHS_TO_KEEP * epoch_length;
         let get_block_result = chain.get_block(blocks[i].hash());
         let blocks_by_heigh =
             chain.mut_chain_store().get_all_block_hashes_by_height(i as BlockHeight);
@@ -816,8 +816,12 @@ fn test_clear_old_data_fixed_height() {
     assert!(chain.get_block(blocks[4].hash()).is_err());
     assert!(chain.get_block(blocks[5].hash()).is_ok());
     assert!(chain.get_block(blocks[6].hash()).is_ok());
-    // block header should be available
-    assert!(chain.get_block_header(blocks[4].hash()).is_ok());
+    // block header should be available before continuous epoch sync
+    if ProtocolFeature::ContinuousEpochSync.enabled(PROTOCOL_VERSION) {
+        assert!(chain.get_block_header(blocks[4].hash()).is_err());
+    } else {
+        assert!(chain.get_block_header(blocks[4].hash()).is_ok());
+    }
     assert!(chain.get_block_header(blocks[5].hash()).is_ok());
     assert!(chain.get_block_header(blocks[6].hash()).is_ok());
     assert!(chain.mut_chain_store().get_all_block_hashes_by_height(4).is_empty());

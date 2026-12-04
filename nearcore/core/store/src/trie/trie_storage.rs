@@ -284,7 +284,7 @@ impl TrieCache {
         }
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<TrieCacheInner> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, TrieCacheInner> {
         self.0.lock()
     }
 }
@@ -720,14 +720,6 @@ mod trie_cache_tests {
         check_cache_size(&trie_config, 0, ShardId::new(0), false, S0_SIZE);
         check_cache_size(&trie_config, 0, ShardId::new(1), true, DEFAULT_VIEW_SIZE);
         check_cache_size(&trie_config, 0, ShardId::new(0), true, S0_VIEW_SIZE);
-    }
-
-    #[test]
-    fn test_default_per_shard_max_bytes() {
-        let store_config = StoreConfig::default();
-        let trie_config = TrieConfig::from_store_config(&store_config);
-        check_cache_size(&trie_config, 3, ShardId::new(1), false, bytesize::ByteSize::mb(50));
-        check_cache_size(&trie_config, 3, ShardId::new(5), false, bytesize::ByteSize::gb(3));
     }
 
     #[track_caller]

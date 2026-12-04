@@ -1937,6 +1937,7 @@ async fn handle_validateaddress(state: &RpcState, request: &JsonRpcRequest) -> J
         AccountType::NearImplicitAccount => "near_implicit",
         AccountType::EthImplicitAccount => "eth_implicit",
         AccountType::NearDeterministicAccount => "near_deterministic",
+        AccountType::UniversalAccount => "universal",
         AccountType::NamedAccount => "named",
     };
 

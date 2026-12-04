@@ -1,7 +1,7 @@
 # Bitcoin Infinity Technical Whitepaper
 
 Version: 0.1  
-Date: March 4, 2026
+Originally published March 4, 2026. Updated for the proposed v89 and v90 protocol changes.
 
 ## Abstract
 
@@ -51,7 +51,7 @@ Bitcoin Infinity accounts use Bitcoin address strings directly as account IDs. S
 
 ### 3.2 Authorization
 
-Authorization uses secp256k1 signatures for user-originated transactions. Signature verification and recovery logic are integrated so transaction origin can be linked back to Bitcoin-address identity.
+Classical Bitcoin-address authorization uses recoverable secp256k1 signatures. Protocol v90 adds opt-in hybrid transaction signatures for eligible accounts. [Enrollment and signing](wallet-operations-guide.md#post-quantum-bitcoin-address-accounts)
 
 ### 3.3 Validator keys
 
@@ -80,7 +80,7 @@ Launch scripts expose these checks in reproducible form:
 
 The Patoshi genesis fix uses the supplied CSV as a set of heuristic labels. Each matching snapshot address keeps its own BIT allocation and authorization identity in newly generated genesis state. Existing-network allocations are outside the scope of genesis generation.
 
-The v85 runtime design uses v2 locks from new genesis. It protects each tagged account's genesis floor while locked. The owner signs stake and unlock authorizations, and a separate funded wallet submits them and pays the fees. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v85. At epoch transitions, the sweep credits the foundation account's liquid balance from liquid funds above the floor, subject to the account's available liquid balance. Validator rewards follow the runtime's ordinary validator reward rules. See [Patoshi floor policy](tokenomics-and-governance.md#patoshi-floor-policy).
+The v89 runtime design uses v2 locks from new genesis. It protects each tagged account's genesis floor while locked. The owner signs stake and unlock authorizations, and a separate funded wallet submits them and pays the fees. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. At epoch transitions, the sweep credits the foundation account's liquid balance from liquid funds above the floor, subject to the account's available liquid balance. Validator rewards follow the runtime's ordinary validator reward rules. See [Patoshi floor policy](tokenomics-and-governance.md#patoshi-floor-policy).
 
 Launch readiness and external approvals are tracked in [launch readiness gates](launch-readiness-gates.md).
 
@@ -99,7 +99,7 @@ Detailed economics and governance references are maintained in `tokenomics-and-g
 
 ## 7. Protocol Limits
 
-The protocol limits reference lists parameters for the checked-in v84 testnet configuration.
+The protocol limits reference lists parameters for the checked-in v88 testnet configuration.
 
 Key limits:
 
@@ -181,7 +181,7 @@ The following are explicitly out of current repository launch scope:
 ### 13.2 Deterministic genesis check
 
 ```bash
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 ```
 
 ### 13.3 Snapshot supply reconciliation

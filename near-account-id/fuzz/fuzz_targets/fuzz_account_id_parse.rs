@@ -22,6 +22,11 @@ fn exercise_candidate(candidate: &str) {
 
     if let Ok(account_id) = parsed {
         let account_type = account_id.get_account_type();
+        if account_type == near_account_id::AccountType::UniversalAccount {
+            let universal: near_account_id::UniversalAccountId =
+                account_id.as_str().parse().unwrap();
+            assert_eq!(universal.as_str(), account_id.as_str());
+        }
         let _ = account_type.is_implicit();
         let _ = account_id.as_str();
     }

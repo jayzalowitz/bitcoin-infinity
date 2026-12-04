@@ -139,7 +139,7 @@ fn locks_original_snapshot_accounts_with_exact_v2_records_and_no_keys() {
     assert_eq!(files, ["genesis.json"]);
     let genesis_bytes = fs::read(output_path.join("genesis.json")).unwrap();
     let genesis: Value = serde_json::from_slice(&genesis_bytes).unwrap();
-    assert_eq!(genesis["protocol_version"], 85);
+    assert_eq!(genesis["protocol_version"], 89);
     let domain = genesis_domain(&genesis);
     assert_ne!(domain, [0; 32]);
 
@@ -262,7 +262,7 @@ fn locks_original_snapshot_accounts_with_exact_v2_records_and_no_keys() {
     assert_success(&generate(&output_path, &args));
     let no_funded_locks: Value =
         serde_json::from_slice(&fs::read(output_path.join("genesis.json")).unwrap()).unwrap();
-    assert_eq!(no_funded_locks["protocol_version"], 84);
+    assert_eq!(no_funded_locks["protocol_version"], 88);
     assert!(no_funded_locks["records"]
         .as_array()
         .unwrap()
@@ -271,7 +271,7 @@ fn locks_original_snapshot_accounts_with_exact_v2_records_and_no_keys() {
 }
 
 #[test]
-fn only_funded_addresses_with_v85_owner_proof_support_can_be_locked() {
+fn only_funded_addresses_with_v89_owner_proof_support_can_be_locked() {
     let temp = TestDir::new();
     let snapshot = temp.0.join("utxos.dat");
     let csv = temp.0.join("patoshi.csv");
@@ -327,7 +327,7 @@ fn only_funded_addresses_with_v85_owner_proof_support_can_be_locked() {
 
     let genesis: Value =
         serde_json::from_slice(&fs::read(output_path.join("genesis.json")).unwrap()).unwrap();
-    assert_eq!(genesis["protocol_version"], 85);
+    assert_eq!(genesis["protocol_version"], 89);
     let key = STANDARD.encode(b"bitinfinity:patoshi:v2");
     let locked_addresses: Vec<_> = genesis["records"]
         .as_array()
@@ -350,14 +350,14 @@ fn obsolete_option_fails_before_writing_genesis() {
 }
 
 #[test]
-fn stock_testnet_genesis_keeps_v84_and_its_pinned_hash() {
+fn stock_testnet_genesis_uses_v88_and_its_pinned_hash() {
     let temp = TestDir::new();
     assert_success(&generate(&temp.0, &["--testnet"]));
     let bytes = fs::read(temp.0.join("genesis.json")).unwrap();
     let genesis: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(genesis["protocol_version"], 84);
+    assert_eq!(genesis["protocol_version"], 88);
     assert_eq!(
         hex::encode(Sha256::digest(bytes)),
-        "95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d"
+        "1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1"
     );
 }

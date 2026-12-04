@@ -23,13 +23,13 @@ use near_chain::{
 };
 use near_chain_configs::GenesisChangeConfig;
 use near_epoch_manager::shard_assignment::{shard_id_to_index, shard_id_to_uid};
-use near_epoch_manager::{EpochManager, EpochManagerAdapter, proposals_to_epoch_info};
+use near_epoch_manager::{
+    AssignmentStrategy, EpochManager, EpochManagerAdapter, proposals_to_epoch_info,
+};
 use near_primitives::account::id::AccountId;
 use near_primitives::apply::ApplyChunkReason;
 use near_primitives::block::Block;
-use near_primitives::chains::MAINNET;
 use near_primitives::epoch_info::EpochInfo;
-use near_primitives::epoch_manager::EpochConfigStore;
 use near_primitives::hash::CryptoHash;
 use near_primitives::shard_layout::ShardUId;
 use near_primitives::sharding::{ChunkHash, ShardChunk};
@@ -42,7 +42,6 @@ use near_primitives::trie_key::col::COLUMNS_WITH_ACCOUNT_ID_IN_KEY;
 use near_primitives::types::{BlockHeight, EpochId, ShardId};
 use near_primitives::version::PROTOCOL_VERSION;
 use near_primitives_core::types::{Balance, EpochHeight};
-use near_primitives_core::version::ProtocolFeature;
 use near_store::TrieStorage;
 use near_store::adapter::StoreAdapter;
 use near_store::adapter::trie_store::TrieStoreAdapter;
@@ -105,11 +104,15 @@ pub(crate) fn apply_block(
                 storage.create_runtime_storage(*chunk_inner.prev_state_root()),
                 ApplyChunkReason::UpdateTrackedShard,
                 ApplyChunkShardContext {
-                    shard_id,
+                    shard_uid,
                     last_validator_proposals: chunk_inner.prev_validator_proposals(),
                     gas_limit: chunk_inner.gas_limit(),
                     is_new_chunk: true,
                     on_post_state_ready: None,
+                    memtrie_pin: runtime
+                        .get_tries()
+                        .maybe_pin_memtrie_root(shard_uid, *chunk_inner.prev_state_root())
+                        .expect("failed to pin memtrie root"),
                 },
                 ApplyChunkBlockContext::from_header(
                     block.header(),
@@ -131,11 +134,15 @@ pub(crate) fn apply_block(
                 storage.create_runtime_storage(*chunk_extra.state_root()),
                 ApplyChunkReason::UpdateTrackedShard,
                 ApplyChunkShardContext {
-                    shard_id,
+                    shard_uid,
                     last_validator_proposals: chunk_extra.validator_proposals(),
                     gas_limit: chunk_extra.gas_limit(),
                     is_new_chunk: false,
                     on_post_state_ready: None,
+                    memtrie_pin: runtime
+                        .get_tries()
+                        .maybe_pin_memtrie_root(shard_uid, *chunk_extra.state_root())
+                        .expect("failed to pin memtrie root"),
                 },
                 ApplyChunkBlockContext::from_header(
                     block.header(),
@@ -444,12 +451,16 @@ pub(crate) fn dump_code(
     let (epoch_manager, runtime, state_roots, header) = load_trie(store, home_dir, &near_config);
     let epoch_id = &epoch_manager.get_epoch_id(header.hash()).unwrap();
     let shard_layout = epoch_manager.get_shard_layout(epoch_id).unwrap();
+    let protocol_version = epoch_manager.get_epoch_info(epoch_id).unwrap().protocol_version();
 
     for (shard_index, state_root) in state_roots.iter().enumerate() {
         let shard_uid = shard_layout.get_shard_uid(shard_index).unwrap();
-        if let Ok(contract_code) =
-            runtime.view_contract_code(&shard_uid, *state_root, &account_id.parse().unwrap())
-        {
+        if let Ok(contract_code) = runtime.view_contract_code(
+            &shard_uid,
+            *state_root,
+            &account_id.parse().unwrap(),
+            protocol_version,
+        ) {
             let mut file = File::create(output).unwrap();
             file.write_all(contract_code.code()).unwrap();
             println!("Dump contract of account {} into file {}", account_id, output.display());
@@ -1030,13 +1041,8 @@ pub(crate) fn print_epoch_analysis(
     let mut has_same_shard_layout;
     let mut next_next_protocol_version;
 
-    let num_shards = if ProtocolFeature::DynamicResharding.enabled(PROTOCOL_VERSION) {
-        // TODO(dynamic_resharding): adjust number of shards if a shard was marked for splitting
-        let next_epoch_id = epoch_heights_to_ids.get(&next_epoch_info.epoch_height()).unwrap();
-        epoch_manager.get_shard_layout(&next_epoch_id).unwrap().num_shards() as usize
-    } else {
-        next_next_epoch_config.static_shard_layout().num_shards() as usize
-    };
+    let next_epoch_id = epoch_heights_to_ids.get(&next_epoch_info.epoch_height()).unwrap();
+    let num_shards = epoch_manager.get_shard_layout(&next_epoch_id).unwrap().num_shards() as usize;
 
     // Print data header.
     match mode {
@@ -1063,7 +1069,7 @@ pub(crate) fn print_epoch_analysis(
     // Each iteration will generate and print *next next* epoch info based on
     // *next* epoch info for `epoch_height`. This follows epoch generation
     // logic in the protocol.
-    for (epoch_height, _epoch_info) in
+    for (epoch_height, epoch_info) in
         epoch_heights_to_infos.range(min_epoch_height..=max_epoch_height)
     {
         let next_epoch_height = epoch_height.saturating_add(1);
@@ -1073,30 +1079,37 @@ pub(crate) fn print_epoch_analysis(
         let epoch_summary = epoch_heights_to_validator_infos.get(epoch_height).unwrap();
         let original_next_next_protocol_version = epoch_summary.next_next_epoch_version;
         let next_shard_layout = epoch_manager.get_shard_layout(&next_epoch_id).unwrap();
-        let next_next_shard_layout =
-            if ProtocolFeature::DynamicResharding.enabled(original_next_next_protocol_version) {
-                // TODO(dynamic_resharding): adjust layout if a shard was marked for splitting
-                next_shard_layout.clone()
-            } else {
-                next_next_epoch_config.static_shard_layout()
-            };
+        let epoch_protocol_version = epoch_info.protocol_version();
+        let epoch_config = epoch_manager.get_epoch_config(epoch_protocol_version);
+        let block_info = epoch_manager.get_block_info(&next_next_epoch_id.0).unwrap();
 
         match mode {
             EpochAnalysisMode::CheckConsistency => {
-                // Retrieve remaining parameters from the stored information
-                // about epochs.
+                // Retrieve remaining parameters from the stored information about epochs. Must
+                // happen before next_next_shard_layout so it uses the correct config for epoch N+2.
                 next_epoch_info =
                     epoch_heights_to_infos.get(&next_epoch_height).unwrap().as_ref().clone();
-                next_next_epoch_config = epoch_manager.get_epoch_config(
-                    epoch_manager.get_epoch_info(next_next_epoch_id).unwrap().protocol_version(),
-                );
-                has_same_shard_layout = next_shard_layout == next_next_shard_layout;
+                next_next_epoch_config =
+                    epoch_manager.get_epoch_config(original_next_next_protocol_version);
                 next_next_protocol_version = original_next_next_protocol_version;
             }
             EpochAnalysisMode::Backtest => {
-                has_same_shard_layout = true;
                 next_next_protocol_version = PROTOCOL_VERSION;
             }
+        };
+
+        let next_next_shard_layout = epoch_manager
+            .next_next_shard_layout(
+                &epoch_config,
+                epoch_protocol_version,
+                &next_next_epoch_config,
+                &next_shard_layout,
+                &block_info,
+            )
+            .unwrap();
+        has_same_shard_layout = match mode {
+            EpochAnalysisMode::CheckConsistency => next_shard_layout == next_next_shard_layout,
+            EpochAnalysisMode::Backtest => true,
         };
 
         // Use "future" information to generate next next epoch which is stored
@@ -1109,6 +1122,20 @@ pub(crate) fn print_epoch_analysis(
             .then_some(next_next_epoch_height)
             .or_else(|| next_epoch_info.last_resharding());
 
+        // Backtest replays historical state under the latest protocol, so
+        // `next_next_shard_layout` (computed against `PROTOCOL_VERSION`) and
+        // the historical `next_shard_layout` will routinely differ even on
+        // non-resharding epochs. Force `CarryOver` to suppress that artifact
+        // — same intent as the historical `has_same_shard_layout = true`
+        // override in this mode.
+        let strategy = match mode {
+            EpochAnalysisMode::CheckConsistency => AssignmentStrategy::select(
+                next_next_protocol_version,
+                &next_shard_layout,
+                &next_next_shard_layout,
+            ),
+            EpochAnalysisMode::Backtest => AssignmentStrategy::CarryOver,
+        };
         let next_next_epoch_info = proposals_to_epoch_info(
             &next_next_epoch_config,
             rng_seed,
@@ -1118,8 +1145,8 @@ pub(crate) fn print_epoch_analysis(
             stored_next_next_epoch_info.validator_reward().clone(),
             stored_next_next_epoch_info.minted_amount(),
             next_next_protocol_version,
-            next_next_shard_layout,
-            has_same_shard_layout,
+            next_next_shard_layout.clone(),
+            &strategy,
             last_resharding,
         )
         .unwrap();
@@ -1264,11 +1291,11 @@ pub(crate) fn contract_accounts(
     near_config: NearConfig,
     filter: ContractAccountFilter,
 ) -> anyhow::Result<()> {
-    let (_, _runtime, state_roots, _header) = load_trie(store.clone(), home_dir, &near_config);
+    let (epoch_manager, _runtime, state_roots, header) =
+        load_trie(store.clone(), home_dir, &near_config);
+    let shard_layout = epoch_manager.get_shard_layout(header.epoch_id())?;
 
     let tries = state_roots.iter().enumerate().map(|(shard_index, &state_root)| {
-        let epoch_config_store = EpochConfigStore::for_chain_id(MAINNET, None).unwrap();
-        let shard_layout = &epoch_config_store.get_config(PROTOCOL_VERSION).static_shard_layout();
         let shard_uid = shard_layout.get_shard_uid(shard_index).unwrap();
         // Use simple non-caching storage, we don't expect many duplicate lookups while iterating.
         let storage = TrieDBStorage::new(store.trie_store(), shard_uid);

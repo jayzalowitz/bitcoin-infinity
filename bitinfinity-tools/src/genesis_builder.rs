@@ -29,8 +29,6 @@ pub struct Genesis {
     pub chain_id: String,
     pub genesis_height: u64,
     pub num_block_producer_seats: u64,
-    pub num_block_producer_seats_per_shard: Vec<u64>,
-    pub avg_hidden_validator_seats_per_shard: Vec<u64>,
     pub dynamic_resharding: bool,
     pub protocol_upgrade_stake_threshold: [i32; 2],
     pub epoch_length: u64,
@@ -54,7 +52,6 @@ pub struct Genesis {
     pub fishermen_threshold: String,
     pub minimum_stake_divisor: u64,
     pub shard_layout: ShardLayout,
-    pub num_chunk_only_producer_seats: u64,
     pub minimum_validators_per_shard: u64,
     pub max_kickout_stake_perc: u8,
     pub minimum_stake_ratio: [i32; 2],
@@ -158,7 +155,10 @@ pub struct ValidatorConfig {
 }
 
 fn genesis_timestamp(time: OffsetDateTime) -> Result<String, Box<dyn std::error::Error>> {
-    let utc = time.to_offset(UtcOffset::UTC).replace_nanosecond(0)?;
+    let utc = time
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or("Genesis time is outside the UTC date range")?
+        .replace_nanosecond(0)?;
     Ok(utc.format(&Rfc3339)?)
 }
 
@@ -271,7 +271,7 @@ impl GenesisBuilder {
                     });
                 if !supports_owner_proof {
                     return Err(format!(
-                        "Funded Patoshi CSV address {addr} must be canonical mainnet P2PKH or P2WPKH for v85 owner proofs"
+                        "Funded Patoshi CSV address {addr} must be canonical mainnet P2PKH or P2WPKH for v89 owner proofs"
                     ).into());
                 }
                 patoshi_registry.push((addr, yocto));
@@ -326,7 +326,7 @@ impl GenesisBuilder {
 
         // 5. Build the complete genesis
         let mut genesis = Genesis {
-            protocol_version: if patoshi_registry.is_empty() { 84 } else { 85 },
+            protocol_version: if patoshi_registry.is_empty() { 88 } else { 89 },
             genesis_time: match &self.genesis_time {
                 Some(time) => time.clone(),
                 None => genesis_timestamp(OffsetDateTime::now_utc())?,
@@ -334,8 +334,6 @@ impl GenesisBuilder {
             chain_id: self.chain_id.clone(),
             genesis_height: 0,
             num_block_producer_seats: 1,
-            num_block_producer_seats_per_shard: vec![1],
-            avg_hidden_validator_seats_per_shard: vec![0],
             dynamic_resharding: false,
             protocol_upgrade_stake_threshold: [4, 5],
             epoch_length: 500,
@@ -366,7 +364,6 @@ impl GenesisBuilder {
                 num_shards: 1,
                 version: 0,
             },
-            num_chunk_only_producer_seats: 300,
             minimum_validators_per_shard: 1,
             max_kickout_stake_perc: 100,
             minimum_stake_ratio: [1, 6250],
@@ -463,7 +460,7 @@ mod tests {
         let genesis: Genesis = serde_json::from_str(&content)?;
 
         assert_eq!(genesis.chain_id, "bitinfinity-testnet");
-        assert_eq!(genesis.protocol_version, 84);
+        assert_eq!(genesis.protocol_version, 88);
         assert_eq!(genesis.genesis_height, 0);
         assert_eq!(genesis.epoch_length, 500);
         assert_eq!(genesis.validators.len(), 1);
@@ -593,7 +590,7 @@ mod tests {
         let parsed_index: Vec<String> = BorshDeserialize::try_from_slice(&index_bytes)?;
 
         assert_eq!(parsed.genesis_balance, expected_floor);
-        assert_eq!(genesis.protocol_version, 85);
+        assert_eq!(genesis.protocol_version, 89);
         assert_ne!(parsed.domain, [0; 32]);
         assert_eq!(parsed.unlock_at_ns, 0);
         assert_eq!(parsed.next_nonce, 0);

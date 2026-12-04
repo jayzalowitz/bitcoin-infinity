@@ -288,7 +288,7 @@ impl ShardsOutgoingReceiptBuffer {
         Ok(Self { shards_indices })
     }
 
-    pub fn to_shard(&mut self, shard_id: ShardId) -> OutgoingReceiptBuffer {
+    pub fn to_shard(&mut self, shard_id: ShardId) -> OutgoingReceiptBuffer<'_> {
         OutgoingReceiptBuffer { shard_id, parent: self }
     }
 
@@ -377,9 +377,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-    use std::collections::VecDeque;
-
     use super::*;
     use crate::Trie;
     use crate::test_utils::{TestTriesBuilder, gen_receipts};
@@ -388,6 +385,8 @@ mod tests {
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
+    use std::borrow::Cow;
+    use std::collections::VecDeque;
 
     #[test]
     fn test_delayed_receipts_queue() {
@@ -628,7 +627,7 @@ mod tests {
     /// And so on, the phases repeat.
     fn generate_random_operation(rng: &mut impl Rng, i: usize) -> RandomOperation {
         // The mode of operations switches every 100 operations.
-        let mode = if (i / 100) % 2 == 0 { "random_balanced" } else { "mostly_pops" };
+        let mode = if (i / 100).is_multiple_of(2) { "random_balanced" } else { "mostly_pops" };
 
         let weighted_items = match mode {
             "random_balanced" => {

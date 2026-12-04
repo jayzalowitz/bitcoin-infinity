@@ -361,9 +361,9 @@ pub fn is_patoshi_locked(record: &PatoshiRecord, epoch_height: EpochHeight) -> b
 }
 
 /// Derive a first-use access key without updating state for a transaction that may still fail.
-pub(crate) fn bitcoin_access_key_for_transaction(
+pub fn bitcoin_access_key_for_transaction(
     tx: &SignedTransaction,
-    block_height: BlockHeight,
+    block_height: Option<BlockHeight>,
     protocol_version: ProtocolVersion,
 ) -> Result<AccessKey, InvalidTxError> {
     let (public_key, _) = recover_secp256k1_signature(tx.hash().as_ref(), &tx.signature)
@@ -377,13 +377,31 @@ pub(crate) fn bitcoin_access_key_for_transaction(
         return Err(InvalidTxError::InvalidSignature);
     }
 
-    let range = AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER;
-    let nonce = tx.transaction.nonce().nonce();
-    let height_floor =
-        crate::access_keys::initial_nonce_value(block_height.saturating_sub(1).max(1));
     let mut access_key = AccessKey::full_access();
-    access_key.nonce = height_floor.min(nonce - nonce % range);
+    if let Some(block_height) = block_height {
+        let range = AccessKey::ACCESS_KEY_NONCE_RANGE_MULTIPLIER;
+        let nonce = tx.transaction.nonce().nonce();
+        let height_floor =
+            crate::access_keys::initial_nonce_value(block_height.saturating_sub(1).max(1));
+        access_key.nonce = height_floor.min(nonce - nonce % range);
+    }
     Ok(access_key)
+}
+
+/// Include the new key in the upstream storage-stake check before publishing it to the trie.
+pub fn account_with_bitcoin_access_key(
+    account: &Account,
+    public_key: &PublicKey,
+    access_key: &AccessKey,
+    config: &near_parameters::RuntimeConfig,
+) -> Result<Account, InvalidTxError> {
+    let key_size =
+        crate::access_keys::access_key_storage_usage(&config.fees, public_key, access_key);
+    let storage_usage =
+        account.storage_usage().checked_add(key_size).ok_or(InvalidTxError::CostOverflow)?;
+    let mut updated = account.clone();
+    updated.set_storage_usage(storage_usage);
+    Ok(updated)
 }
 
 /// Computes how much Patoshi excess can be swept from liquid balance this epoch.
@@ -411,12 +429,13 @@ fn action_name(action: &Action) -> &'static str {
         Action::AddKey(_) => "AddKey",
         Action::DeleteKey(_) => "DeleteKey",
         Action::DeleteAccount(_) => "DeleteAccount",
-        Action::Delegate(_) => "Delegate",
+        Action::Delegate(_) | Action::DelegateV2(_) => "Delegate",
         Action::DeployGlobalContract(_) => "DeployGlobalContract",
         Action::UseGlobalContract(_) => "UseGlobalContract",
         Action::TransferToGasKey(_) => "TransferToGasKey",
         Action::WithdrawFromGasKey(_) => "WithdrawFromGasKey",
         Action::DeterministicStateInit(_) => "DeterministicStateInit",
+        Action::UniversalStateInit(_) => "UniversalStateInit",
     }
 }
 
@@ -518,7 +537,7 @@ pub fn maybe_schedule_patoshi_unlock(
 /// stake and persists it only after successful transaction charging.
 pub fn verify_pq_authorization(
     account: &Account,
-    access_key: &AccessKey,
+    access_key: Option<&AccessKey>,
     tx: &Transaction,
 ) -> Result<Option<Account>, InvalidTxError> {
     let commitment = account.bitcoin_pq_key();
@@ -534,7 +553,7 @@ pub fn verify_pq_authorization(
 
     let Some(new_key) = authorization.new_key() else { return Ok(None) };
     if !account.contract().is_none()
-        || !matches!(access_key.permission, AccessKeyPermission::FullAccess)
+        || !access_key.is_some_and(|key| matches!(key.permission, AccessKeyPermission::FullAccess))
         || tx.receiver_id() != tx.signer_id()
         || !matches!(tx.actions(), [Action::Transfer(action)] if action.deposit.is_zero())
     {
@@ -551,7 +570,7 @@ pub fn verify_pq_authorization(
     }
 
     let mut updated = account.clone();
-    updated.set_bitcoin_pq_key(hash(new_key));
+    updated.set_bitcoin_pq_key(hash(new_key)).map_err(|_| InvalidTxError::InvalidSignature)?;
     // Amounts and storage usage have fixed-width encodings, so their values do not affect length.
     let old_size = borsh::object_length(account).expect("serialize account size") as u64;
     let new_size = borsh::object_length(&updated).expect("serialize account size") as u64;

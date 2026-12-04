@@ -1,3 +1,5 @@
+use crate::cli::StorageSource;
+use crate::util::check_apply_block_result;
 use anyhow::{Context, anyhow};
 use borsh::BorshDeserialize;
 use near_chain::chain::collect_receipts_from_response;
@@ -25,9 +27,6 @@ use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-
-use crate::cli::StorageSource;
-use crate::util::check_apply_block_result;
 
 // `get_incoming_receipts_for_shard` implementation for the case when we don't
 // know of a block containing the target chunk
@@ -168,25 +167,28 @@ pub fn apply_chunk(
 
     let valid_txs = chain_store.compute_transaction_validity(prev_block.header(), &chunk);
 
-    let last_final_block_hash = *prev_block.header().last_final_block_for_height(target_height);
-
+    let target_epoch_id = epoch_manager.get_epoch_id_from_prev_block(prev_block_hash)?;
+    let shard_uid = shard_id_to_uid(epoch_manager, shard_id, &target_epoch_id)?;
     Ok((
         runtime.apply_chunk(
             storage.create_runtime_storage(prev_state_root),
             ApplyChunkReason::UpdateTrackedShard,
             ApplyChunkShardContext {
-                shard_id,
+                shard_uid,
                 last_validator_proposals: chunk_header.prev_validator_proposals(),
                 gas_limit: chunk_header.gas_limit(),
                 is_new_chunk: true,
                 on_post_state_ready: None,
+                memtrie_pin: runtime
+                    .get_tries()
+                    .maybe_pin_memtrie_root(shard_uid, prev_state_root)
+                    .expect("failed to pin memtrie root"),
             },
             ApplyChunkBlockContext {
                 block_type: BlockType::Normal,
                 height: target_height,
                 block_timestamp: prev_timestamp + 1_000_000_000,
                 prev_block_hash: *prev_block_hash,
-                last_final_block_hash,
                 gas_price,
                 random_seed: hash("random seed".as_ref()),
                 congestion_info: block_congestion_info,

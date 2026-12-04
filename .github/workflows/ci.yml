@@ -16,6 +16,31 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  consensus:
+    name: Consensus node
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nearcore
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install native build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y clang libclang-dev cmake protobuf-compiler
+      - name: Build the consensus node
+        run: cargo build --locked -p neard
+      - name: Verify Bitcoin ownership and post-quantum consensus rules
+        run: |
+          cargo test --locked -p node-runtime --features test_features --lib patoshi
+          cargo test --locked -p node-runtime --features test_features --lib enrolled_bitcoin_account_rejects_classical_spends_and_rotates
+          cargo test --locked -p near-chain --features test_features --lib hybrid_validator_retains_the_existing_vrf
+
   # ─────────────────────────────────────────────
   # Build all three binaries in release mode
   # ─────────────────────────────────────────────
@@ -145,6 +170,9 @@ jobs:
 
       - name: Audit near-account-id dependencies
         run: cargo audit --file near-account-id/Cargo.lock
+
+      - name: Audit node runtime dependencies
+        run: cargo audit --file nearcore/Cargo.lock
 
   # ─────────────────────────────────────────────
   # Fuzz (short run on CI — full runs are nightly)

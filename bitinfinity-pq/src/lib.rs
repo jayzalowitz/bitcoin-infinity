@@ -10,7 +10,8 @@ pub const SIGNATURE_LEN: usize = ml_dsa_65::SIG_LEN;
 pub const SEED_LEN: usize = 32;
 pub const BITCOIN_TX_VERSION: u8 = 2;
 pub const VALIDATOR_KEY_TYPE: &str = "ed25519-ml-dsa-65";
-pub const VALIDATOR_KEY_TAG: u8 = 2;
+/// Borsh wire tag of the full hybrid validator public key and signature.
+pub const VALIDATOR_KEY_TAG: u8 = 4;
 pub const VALIDATOR_CONTEXT: &[u8] = b"Bitcoin Infinity Ed25519+ML-DSA-65 validator v1";
 const BITCOIN_CONTEXT: &[u8] = b"Bitcoin Infinity ML-DSA-65 account authorization v1";
 

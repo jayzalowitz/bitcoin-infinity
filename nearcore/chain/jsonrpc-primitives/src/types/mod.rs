@@ -7,6 +7,7 @@ pub mod config;
 pub mod congestion;
 pub mod entity_debug;
 pub mod gas_price;
+pub mod indexer;
 pub mod light_client;
 pub mod maintenance;
 pub mod network_info;
@@ -21,5 +22,5 @@ pub mod view_access_key;
 pub mod view_access_key_list;
 pub mod view_account;
 pub mod view_code;
+pub mod view_gas_key_nonces;
 pub mod view_state;
-// TODO(gas-keys): add view_gas_key_nonces module

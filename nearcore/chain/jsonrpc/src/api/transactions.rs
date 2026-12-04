@@ -1,6 +1,5 @@
+use super::{Params, RpcFrom, RpcRequest};
 use near_async::messaging::AsyncSendError;
-use serde_json::Value;
-
 use near_client_primitives::types::TxStatusError;
 use near_jsonrpc_primitives::errors::RpcParseError;
 use near_jsonrpc_primitives::types::transactions::{
@@ -8,8 +7,7 @@ use near_jsonrpc_primitives::types::transactions::{
 };
 use near_primitives::borsh::BorshDeserialize;
 use near_primitives::transaction::SignedTransaction;
-
-use super::{Params, RpcFrom, RpcRequest};
+use serde_json::Value;
 
 impl RpcRequest for RpcSendTransactionRequest {
     fn parse(value: Value) -> Result<Self, RpcParseError> {
@@ -65,11 +63,7 @@ impl RpcFrom<TxStatusError> for RpcTransactionError {
             TxStatusError::ChainError(err) => {
                 Self::InternalError { debug_info: format!("{:?}", err) }
             }
-            TxStatusError::MissingTransaction(requested_transaction_hash) => {
-                Self::UnknownTransaction { requested_transaction_hash }
-            }
             TxStatusError::InternalError(debug_info) => Self::InternalError { debug_info },
-            TxStatusError::TimeoutError => Self::TimeoutError,
         }
     }
 }

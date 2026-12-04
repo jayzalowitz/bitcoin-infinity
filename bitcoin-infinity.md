@@ -59,7 +59,7 @@ neard run --home ~/.bitinfinity/
 ```
 
 ### Testnet Workflow
-1. User generates Bitcoin keypair: `bitinfinity-tools keygen`
+1. User generates Bitcoin keypair: `bitinfinity-tools generate-keypair`
 2. User gets Bitcoin address and private key
 3. User can sign transactions with their Bitcoin key
 4. Transactions are verified using signature recovery
@@ -129,7 +129,7 @@ No extra steps for users - just sign and send with their Bitcoin key.
 
 ```bash
 # Generate keypair
-bitinfinity-tools keygen > keypair.json
+bitinfinity-tools generate-keypair > keypair.json
 
 # Create transaction with Bitcoin key
 # (using Bitcoin transaction library to sign)

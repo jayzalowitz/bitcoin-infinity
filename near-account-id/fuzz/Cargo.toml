@@ -20,3 +20,5 @@ path = "fuzz_targets/fuzz_account_id_parse.rs"
 test = false
 doc = false
 bench = false
+
+[workspace]

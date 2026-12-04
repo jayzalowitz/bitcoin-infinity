@@ -1,7 +1,9 @@
-#![cfg_attr(enable_const_type_id, feature(const_type_id))]
-
-pub use crate::adapter::EpochManagerAdapter;
-use crate::metrics::{PROTOCOL_VERSION_NEXT, PROTOCOL_VERSION_VOTES};
+pub use crate::adapter::{CHUNK_GRANDPARENT_ANCHOR_HEIGHT_OFFSET, EpochManagerAdapter};
+use crate::metrics::{
+    DYNAMIC_RESHARDING_SCHEDULED_EPOCH_HEIGHT, EARLY_KICKOUT_BLACKLIST_SIZE,
+    EARLY_KICKOUT_CHUNK_PRODUCER_REASSIGNED, EARLY_KICKOUT_SAFETY_VALVE_FIRED,
+    PROTOCOL_VERSION_NEXT, PROTOCOL_VERSION_VOTES, RESHARDING_ASSIGNMENT_STRATEGY,
+};
 pub use crate::reward_calculator::NUM_SECONDS_IN_A_YEAR;
 pub use crate::reward_calculator::RewardCalculator;
 use epoch_info_aggregator::EpochInfoAggregator;
@@ -16,27 +18,32 @@ use near_primitives::epoch_manager::{
 };
 use near_primitives::errors::EpochError;
 use near_primitives::hash::CryptoHash;
-use near_primitives::shard_layout::ShardLayout;
+use near_primitives::shard_layout::{ShardLayout, ShardUId};
+use near_primitives::sharding::ShardChunkHeader;
 use near_primitives::stateless_validation::validator_assignment::ChunkValidatorAssignments;
 use near_primitives::trie_split::TrieSplit;
 use near_primitives::types::validator_stake::ValidatorStake;
 use near_primitives::types::{
     AccountId, ApprovalStake, Balance, BlockChunkValidatorStats, BlockHeight, ChunkStats, EpochId,
-    EpochInfoProvider, ProtocolVersion, ShardId, ValidatorId, ValidatorInfoIdentifier,
-    ValidatorKickoutReason, ValidatorStats,
+    EpochInfoProvider, NonZeroEpochHeight, ProtocolVersion, ShardId, ValidatorId,
+    ValidatorInfoIdentifier, ValidatorKickoutReason, ValidatorStats,
 };
+use near_primitives::utils::get_block_shard_id;
 use near_primitives::version::ProtocolFeature;
 use near_primitives::views::{
     CurrentEpochValidatorInfo, EpochValidatorInfo, NextEpochValidatorInfo, ValidatorKickoutView,
 };
-use near_store::Store;
 use near_store::adapter::StoreAdapter;
 use near_store::adapter::epoch_store::{EpochStoreAdapter, EpochStoreUpdateAdapter};
+use near_store::{DBCol, Store};
 use num_rational::BigRational;
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use primitive_types::U256;
 use reward_calculator::ValidatorOnlineThresholds;
+pub use shard_assignment::AssignmentStrategy;
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(feature = "test_features")]
+use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 pub use validator_selection::proposals_to_epoch_info;
@@ -58,7 +65,332 @@ mod validator_stats;
 
 const EPOCH_CACHE_SIZE: usize = 50;
 const BLOCK_CACHE_SIZE: usize = 1000;
+const CHUNK_PRODUCER_BLACKLIST_CACHE_SIZE: usize = 128;
 const AGGREGATOR_SAVE_PERIOD: u64 = 1000;
+
+const EARLY_KICKOUT_MIN_MISSES: u64 = 100;
+const EARLY_KICKOUT_PRODUCTION_THRESHOLD_NUMERATOR: u64 = 80;
+const EARLY_KICKOUT_PRODUCTION_THRESHOLD_DENOMINATOR: u64 = 100;
+/// Grace window at the start of each epoch: no chunk producer is blacklisted until the
+/// anchor is at least this many blocks into the epoch. Absorbs upgrade-restart downtime.
+const EARLY_KICKOUT_EPOCH_GRACE_BLOCKS: u64 = 1000;
+
+/// Miss floor for the blacklist. Always the production constant unless this is a
+/// `test_features` build; see the `early_kickout_test_thresholds` module below.
+#[cfg(not(feature = "test_features"))]
+fn early_kickout_min_misses() -> u64 {
+    EARLY_KICKOUT_MIN_MISSES
+}
+
+/// Start-of-epoch grace. Always the production constant unless this is a `test_features`
+/// build; see the `early_kickout_test_thresholds` module below.
+#[cfg(not(feature = "test_features"))]
+fn early_kickout_epoch_grace_blocks() -> u64 {
+    EARLY_KICKOUT_EPOCH_GRACE_BLOCKS
+}
+
+/// Test-only overrides for the two early-kickout thresholds.
+///
+/// Misses accumulate from epoch start, but the blacklist stays suppressed until the anchor is
+/// past the 1000-block grace, so the earliest exclusion on a real chain is ~1000 blocks in,
+/// which a test-loop chain cannot afford. These knobs let a test shrink both so the gate
+/// trips in tens of blocks. The thread-local defaults are the production constants, so
+/// any build carrying `test_features` (the CI test runs enable it workspace-wide)
+/// behaves identically until a test explicitly installs an override.
+///
+/// Thread-local, not process-global, on purpose: `cargo test` runs test functions on
+/// parallel threads within one process, while a test-loop chain executes entirely on the
+/// thread that drives its event loop. Thread-local state therefore isolates each test
+/// exactly, where a global would leak a lowered grace into every concurrently running
+/// test-loop test and silently start reassigning producers there.
+#[cfg(feature = "test_features")]
+mod early_kickout_test_thresholds {
+    use super::{EARLY_KICKOUT_EPOCH_GRACE_BLOCKS, EARLY_KICKOUT_MIN_MISSES};
+    use std::cell::Cell;
+
+    thread_local! {
+        static MIN_MISSES: Cell<u64> = const { Cell::new(EARLY_KICKOUT_MIN_MISSES) };
+        static EPOCH_GRACE_BLOCKS: Cell<u64> =
+            const { Cell::new(EARLY_KICKOUT_EPOCH_GRACE_BLOCKS) };
+    }
+
+    pub(super) fn min_misses() -> u64 {
+        MIN_MISSES.get()
+    }
+
+    pub(super) fn epoch_grace_blocks() -> u64 {
+        EPOCH_GRACE_BLOCKS.get()
+    }
+
+    pub(super) fn swap(min_misses: u64, epoch_grace_blocks: u64) -> (u64, u64) {
+        (MIN_MISSES.replace(min_misses), EPOCH_GRACE_BLOCKS.replace(epoch_grace_blocks))
+    }
+}
+
+#[cfg(feature = "test_features")]
+fn early_kickout_min_misses() -> u64 {
+    early_kickout_test_thresholds::min_misses()
+}
+
+#[cfg(feature = "test_features")]
+fn early_kickout_epoch_grace_blocks() -> u64 {
+    early_kickout_test_thresholds::epoch_grace_blocks()
+}
+
+/// Restores the early-kickout thresholds this thread had before
+/// [`set_early_kickout_thresholds_for_testing`] was called. Dropping on unwind is what
+/// keeps a panicking test from leaking its lowered thresholds into the next test when
+/// the harness reuses the thread (`--test-threads=1`).
+///
+/// Deliberately `!Send`: the override lives in thread-local state, so a guard dropped on
+/// a different thread would restore THAT thread's thresholds and leave the installing
+/// thread lowered forever — exactly the leak the guard exists to prevent.
+#[cfg(feature = "test_features")]
+#[must_use = "the override only lasts as long as this guard is alive"]
+pub struct EarlyKickoutThresholdGuard {
+    prev_min_misses: u64,
+    prev_epoch_grace_blocks: u64,
+    _not_send: PhantomData<*const ()>,
+}
+
+#[cfg(feature = "test_features")]
+impl Drop for EarlyKickoutThresholdGuard {
+    fn drop(&mut self) {
+        early_kickout_test_thresholds::swap(self.prev_min_misses, self.prev_epoch_grace_blocks);
+    }
+}
+
+/// Overrides the early-kickout thresholds for the CALLING THREAD, which for a test-loop
+/// test is the thread the whole chain runs on. `None` keeps the production constant. Call
+/// before creating any `EpochManager` and hold the returned guard for the whole test. Every
+/// thread that uses a manager must keep the same thresholds, because the blacklist cache does
+/// not include them.
+///
+/// Never expose this through a runtime control (e.g. an adversarial RPC): overriding on a
+/// live node would give each thread its own consensus math.
+#[cfg(feature = "test_features")]
+pub fn set_early_kickout_thresholds_for_testing(
+    min_misses: Option<u64>,
+    epoch_grace_blocks: Option<u64>,
+) -> EarlyKickoutThresholdGuard {
+    let (prev_min_misses, prev_epoch_grace_blocks) = early_kickout_test_thresholds::swap(
+        min_misses.unwrap_or(EARLY_KICKOUT_MIN_MISSES),
+        epoch_grace_blocks.unwrap_or(EARLY_KICKOUT_EPOCH_GRACE_BLOCKS),
+    );
+    EarlyKickoutThresholdGuard { prev_min_misses, prev_epoch_grace_blocks, _not_send: PhantomData }
+}
+
+/// The guard's restore-on-drop is itself a safety mechanism (it is what keeps a panicking
+/// test from leaking lowered thresholds into the next test on the same thread), so it gets
+/// direct coverage here rather than relying on the e2e tests' happy path.
+#[cfg(all(test, feature = "test_features"))]
+mod early_kickout_threshold_override_tests {
+    use super::{
+        EARLY_KICKOUT_EPOCH_GRACE_BLOCKS, EARLY_KICKOUT_MIN_MISSES,
+        early_kickout_epoch_grace_blocks, early_kickout_min_misses,
+        set_early_kickout_thresholds_for_testing,
+    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn test_override_and_restore() {
+        assert_eq!(early_kickout_min_misses(), EARLY_KICKOUT_MIN_MISSES);
+        assert_eq!(early_kickout_epoch_grace_blocks(), EARLY_KICKOUT_EPOCH_GRACE_BLOCKS);
+        {
+            let _guard = set_early_kickout_thresholds_for_testing(Some(5), Some(20));
+            assert_eq!(early_kickout_min_misses(), 5);
+            assert_eq!(early_kickout_epoch_grace_blocks(), 20);
+        }
+        assert_eq!(early_kickout_min_misses(), EARLY_KICKOUT_MIN_MISSES);
+        assert_eq!(early_kickout_epoch_grace_blocks(), EARLY_KICKOUT_EPOCH_GRACE_BLOCKS);
+    }
+
+    #[test]
+    fn test_none_keeps_production_constant() {
+        let _guard = set_early_kickout_thresholds_for_testing(Some(7), None);
+        assert_eq!(early_kickout_min_misses(), 7);
+        assert_eq!(early_kickout_epoch_grace_blocks(), EARLY_KICKOUT_EPOCH_GRACE_BLOCKS);
+    }
+
+    #[test]
+    fn test_nested_overrides_restore_lifo() {
+        let _outer = set_early_kickout_thresholds_for_testing(Some(5), Some(20));
+        {
+            let _inner = set_early_kickout_thresholds_for_testing(Some(3), Some(10));
+            assert_eq!(early_kickout_min_misses(), 3);
+            assert_eq!(early_kickout_epoch_grace_blocks(), 10);
+        }
+        assert_eq!(early_kickout_min_misses(), 5);
+        assert_eq!(early_kickout_epoch_grace_blocks(), 20);
+    }
+
+    #[test]
+    fn test_panic_unwind_restores_thresholds() {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = set_early_kickout_thresholds_for_testing(Some(5), Some(20));
+            panic!("panic with a live guard");
+        }));
+        assert!(result.is_err());
+        assert_eq!(early_kickout_min_misses(), EARLY_KICKOUT_MIN_MISSES);
+        assert_eq!(early_kickout_epoch_grace_blocks(), EARLY_KICKOUT_EPOCH_GRACE_BLOCKS);
+    }
+}
+
+/// Per-shard observability for the blacklist computation. Emitted once at the
+/// seeder (the production write path); the accessor recomputes on every read and
+/// must not emit, or it would double-count.
+pub struct BlacklistShardStats {
+    /// RAW pre-safety-valve count of producers that met the blacklist criteria.
+    pub raw_candidate_count: usize,
+    /// The kept least-bad producer when the safety valve fired (all distinct producers
+    /// on the shard were candidates, so exactly one least-bad producer was kept), else
+    /// None. Carries the id so the seeder can log it without recomputing (the accessor
+    /// must not log).
+    pub kept: Option<ValidatorId>,
+}
+
+impl BlacklistShardStats {
+    /// The keep-one safety valve fired iff a producer was kept.
+    pub fn safety_valve_fired(&self) -> bool {
+        self.kept.is_some()
+    }
+}
+
+/// Result of [`compute_chunk_producer_blacklist`]: the applied blacklist plus
+/// per-shard stats for observability.
+pub struct ChunkProducerBlacklist {
+    pub blacklist: HashMap<ShardId, HashSet<ValidatorId>>,
+    /// Only shards where at least one producer was a candidate (raw_candidate_count > 0).
+    pub shard_stats: HashMap<ShardId, BlacklistShardStats>,
+}
+
+impl ChunkProducerBlacklist {
+    fn empty() -> Self {
+        ChunkProducerBlacklist { blacklist: HashMap::new(), shard_stats: HashMap::new() }
+    }
+}
+
+/// The block a set of chunks is anchored at, plus its last-final block. The last-final block
+/// is the kickout blacklist's basis. See [`EpochManager::seed_chunk_producers`].
+struct SeedAnchor {
+    hash: CryptoHash,
+    height: BlockHeight,
+    final_hash: CryptoHash,
+    final_height: BlockHeight,
+}
+
+/// The anchor's own epoch, whose validator set the anchored chunks are sampled from.
+struct SampleEpoch<'a> {
+    epoch_id: &'a EpochId,
+    epoch_info: &'a EpochInfo,
+    shard_layout: &'a ShardLayout,
+}
+
+/// Per-shard chunk-producer blacklist from the aggregator's shard_tracker stats.
+/// A validator is blacklisted on a shard when, within the current epoch:
+///   - missed   >= EARLY_KICKOUT_MIN_MISSES               (missed = expected - produced)
+///   - produced * 100 < expected * 80                     (production ratio < 80%)
+/// Safety valve: if blacklisting would remove every distinct producer on a shard,
+/// exactly one least-bad producer (highest produced/expected ratio) is kept eligible.
+pub fn compute_chunk_producer_blacklist(
+    shard_tracker: &HashMap<ShardId, HashMap<ValidatorId, ChunkStats>>,
+    epoch_info: &EpochInfo,
+    shard_layout: &ShardLayout,
+) -> ChunkProducerBlacklist {
+    let mut blacklist = HashMap::new();
+    let mut shard_stats = HashMap::new();
+    for (shard_id, validators) in shard_tracker {
+        let Ok(shard_index) = shard_layout.get_shard_index(*shard_id) else { continue };
+        let Some(settlement) = epoch_info.chunk_producers_settlement().get(shard_index) else {
+            continue;
+        };
+        // distinct chunk producers for this shard. shard_tracker also holds endorsement-only
+        // entries (chunk validators that never produced); they must not be blacklist candidates
+        // or skew the safety-valve denominator.
+        let producers: HashSet<ValidatorId> = settlement.iter().copied().collect();
+        let mut blacklisted = HashSet::new();
+        for (&validator_id, stats) in validators {
+            if !producers.contains(&validator_id) {
+                continue;
+            }
+            let (produced, expected) = (stats.produced(), stats.expected());
+            let missed = expected.saturating_sub(produced);
+            // u128 keeps the ratio comparison overflow-proof.
+            if missed >= early_kickout_min_misses()
+                && (produced as u128) * (EARLY_KICKOUT_PRODUCTION_THRESHOLD_DENOMINATOR as u128)
+                    < (expected as u128) * (EARLY_KICKOUT_PRODUCTION_THRESHOLD_NUMERATOR as u128)
+            {
+                blacklisted.insert(validator_id);
+            }
+        }
+        let raw_candidate_count = blacklisted.len();
+        if raw_candidate_count == 0 {
+            continue;
+        }
+        // Safety valve: never blacklist every distinct producer on a shard. When all of
+        // them are candidates, keep exactly one eligible = LEAST-BAD (highest
+        // produced/expected). Pick over `blacklisted` (a subset of shard_tracker, so stats
+        // exist) — NEVER index `producers`. Deterministic TOTAL order (consensus-critical,
+        // identical on every node, never HashSet iteration order):
+        let kept = if blacklisted.len() == producers.len() {
+            let keep = *blacklisted
+                .iter()
+                .max_by(|a, b| {
+                    let (sa, sb) = (&validators[*a], &validators[*b]);
+                    let (pa, ea) = (sa.produced() as u128, sa.expected() as u128);
+                    let (pb, eb) = (sb.produced() as u128, sb.expected() as u128);
+                    (pa * eb)
+                        .cmp(&(pb * ea)) // higher produced/expected ratio (integer cross-mult, no float)
+                        .then(eb.cmp(&ea)) // tiebreak: fewer expected
+                        .then((**b).cmp(&**a)) // tiebreak: lower validator_id
+                })
+                .expect("safety-valve branch: blacklisted is non-empty");
+            blacklisted.remove(&keep);
+            Some(keep)
+        } else {
+            None
+        };
+        shard_stats.insert(*shard_id, BlacklistShardStats { raw_candidate_count, kept });
+        // A 1-producer shard becomes empty after keep-one -> nothing to blacklist, skip.
+        if !blacklisted.is_empty() {
+            blacklist.insert(*shard_id, blacklisted);
+        }
+    }
+    ChunkProducerBlacklist { blacklist, shard_stats }
+}
+
+/// Per-shard blacklist for `target_epoch_id` (the anchor's own epoch), or empty when either:
+///
+/// - The aggregator belongs to a different epoch: the anchor's last-final block is still in
+///   the previous epoch, which holds for the first two anchors of an epoch at steady
+///   finality and longer while finality lags. The two bases legitimately differ — the stats
+///   must be finality-derived so every node seeds byte-identical rows, while the sample
+///   epoch must be the anchor's own epoch because the protocol ties a chunk's producer to
+///   the chunk's epoch. Cross-epoch stats would also be meaningless: `ValidatorId` is an
+///   epoch-local index, so the previous epoch's stats would blacklist whoever happens to
+///   occupy those indices in the target epoch.
+/// - The basis is still within the start-of-epoch grace window (`blocks_into_epoch` =
+///   last-final height − the aggregator's epoch-start height).
+///
+/// Shared by the record-block seeder and the `get_chunk_producer_blacklist` accessor so the
+/// reset and grace checks can't drift between them.
+pub(crate) fn blacklist_for_epoch(
+    aggregator: &EpochInfoAggregator,
+    target_epoch_id: &EpochId,
+    epoch_info: &EpochInfo,
+    shard_layout: &ShardLayout,
+    blocks_into_epoch: BlockHeight,
+) -> ChunkProducerBlacklist {
+    // Both checks are redundant in production: `chunk_producer_blacklist_at_anchor` returns
+    // on them before its walk. Kept as defense in depth for direct callers.
+    if aggregator.epoch_id != *target_epoch_id {
+        return ChunkProducerBlacklist::empty();
+    }
+    if blocks_into_epoch < early_kickout_epoch_grace_blocks() {
+        return ChunkProducerBlacklist::empty();
+    }
+    compute_chunk_producer_blacklist(&aggregator.shard_tracker, epoch_info, shard_layout)
+}
 
 /// In the current architecture, various components have access to the same
 /// shared mutable instance of [`EpochManager`]. This handle manages locking
@@ -72,11 +404,11 @@ pub struct EpochManagerHandle {
 }
 
 impl EpochManagerHandle {
-    pub fn write(&self) -> RwLockWriteGuard<EpochManager> {
+    pub fn write(&self) -> RwLockWriteGuard<'_, EpochManager> {
         self.inner.write()
     }
 
-    pub fn read(&self) -> RwLockReadGuard<EpochManager> {
+    pub fn read(&self) -> RwLockReadGuard<'_, EpochManager> {
         self.inner.read()
     }
 }
@@ -148,6 +480,9 @@ pub struct EpochManager {
     /// Cache for chunk_validators
     chunk_validators_cache:
         SyncLruCache<(EpochId, ShardId, BlockHeight), Arc<ChunkValidatorAssignments>>,
+    /// Cache for chunk producer blacklists, keyed by last final block hash. Used to avoid
+    /// repeated epoch walks when fork siblings share a last final block.
+    chunk_producer_blacklists: SyncLruCache<CryptoHash, Arc<ChunkProducerBlacklist>>,
 
     /// Counts loop iterations inside of aggregate_epoch_info_upto method.
     /// Used for tests as a bit of white-box testing.
@@ -231,6 +566,7 @@ impl EpochManager {
             epoch_length,
             epoch_config_store,
             genesis_config.protocol_version,
+            genesis_config.shard_layout.clone(),
         );
         Arc::new(
             Self::new(store, all_epoch_config, reward_calculator, genesis_config.validators())
@@ -257,6 +593,7 @@ impl EpochManager {
             epoch_validators_ordered_unique: SyncLruCache::new(EPOCH_CACHE_SIZE),
             epoch_chunk_producers_unique: SyncLruCache::new(EPOCH_CACHE_SIZE),
             chunk_validators_cache: SyncLruCache::new(BLOCK_CACHE_SIZE),
+            chunk_producer_blacklists: SyncLruCache::new(CHUNK_PRODUCER_BLACKLIST_CACHE_SIZE),
             epoch_info_aggregator,
             #[cfg(test)]
             epoch_info_aggregator_loop_counter: Default::default(),
@@ -292,6 +629,8 @@ impl EpochManager {
         self.epoch_info_aggregator =
             EpochInfoAggregator::new(*prev_epoch_id, *prev_epoch_prev_last_block_info.prev_hash());
         store_update.set_epoch_info_aggregator(&self.epoch_info_aggregator);
+        // Epoch sync replaces the chain data used by these blacklists.
+        self.chunk_producer_blacklists.lock().clear();
 
         self.save_block_info(store_update, Arc::new(prev_epoch_first_block_info))?;
         self.save_block_info(store_update, Arc::new(prev_epoch_prev_last_block_info))?;
@@ -371,6 +710,7 @@ impl EpochManager {
         epoch_info: &EpochInfo,
         block_validator_tracker: &HashMap<ValidatorId, ValidatorStats>,
         chunk_stats_tracker: &HashMap<ShardId, HashMap<ValidatorId, ChunkStats>>,
+        spice_endorsement_tracker: &HashMap<ValidatorId, ValidatorStats>,
         prev_validator_kickout: &HashMap<AccountId, ValidatorKickoutReason>,
     ) -> (HashMap<AccountId, BlockChunkValidatorStats>, HashMap<AccountId, ValidatorKickoutReason>)
     {
@@ -398,6 +738,13 @@ impl EpochManager {
                     chunk_stats.endorsement_stats_mut().expected +=
                         stat.endorsement_stats().expected;
                 }
+            }
+            // On spice epochs endorsements are not embedded per-shard, so the
+            // per-shard tracker above is empty; the endorsement stats come from
+            // the epoch's last block header instead.
+            if let Some(stat) = spice_endorsement_tracker.get(&(i as u64)) {
+                chunk_stats.endorsement_stats_mut().produced += stat.produced;
+                chunk_stats.endorsement_stats_mut().expected += stat.expected;
             }
             total_stake = total_stake.checked_add(v.stake()).unwrap();
             let is_already_kicked_out = prev_validator_kickout.contains_key(account_id);
@@ -606,6 +953,24 @@ impl EpochManager {
             *self.get_block_info(last_block_info.epoch_first_block())?.prev_hash();
         let prev_validator_kickout = next_epoch_info.validator_kickout();
 
+        // On spice epochs, chunk endorsements are accumulated per-validator on
+        // the epoch's last block header rather than embedded per-shard.
+        let spice_endorsement_tracker: HashMap<ValidatorId, ValidatorStats> = last_block_info
+            .spice_chunk_endorsement_stats()
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .map(|(validator_id, stats)| {
+                (
+                    validator_id as ValidatorId,
+                    ValidatorStats {
+                        produced: u64::from(stats.produced),
+                        expected: u64::from(stats.expected),
+                    },
+                )
+            })
+            .collect();
+
         let config = self.config.for_protocol_version(epoch_info.protocol_version());
         // Compute kick outs for validators who are offline.
         let (validator_block_chunk_stats, kickout) = Self::compute_validators_to_reward_and_kickout(
@@ -613,6 +978,7 @@ impl EpochManager {
             &epoch_info,
             &block_validator_tracker,
             &chunk_validator_tracker,
+            &spice_endorsement_tracker,
             prev_validator_kickout,
         );
         validator_kickout.extend(kickout);
@@ -646,7 +1012,7 @@ impl EpochManager {
     ///   - `next_next_epoch_config`: config for epoch N+2
     ///   - `next_shard_layout`: shard layout for epoch N+1
     ///   - `block_info`: block info for the last block of epoch N
-    fn next_next_shard_layout(
+    pub fn next_next_shard_layout(
         &self,
         current_epoch_config: &EpochConfig,
         current_protocol_version: ProtocolVersion,
@@ -659,10 +1025,9 @@ impl EpochManager {
         // in epoch config for epoch X. This is different from dynamic resharding approach,
         // where resharding parameters stored in epoch config for epoch X determine the layout
         // for epoch X+2.
-        // TODO(dynamic_resharding): remove `next_next_epoch_config` when tests are adjusted
 
         // Dynamic resharding won't be enabled until epoch N+2, use the static layout.
-        if let Some(shard_layout) = next_next_epoch_config.try_static_shard_layout() {
+        if let Some(shard_layout) = next_next_epoch_config.static_shard_layout() {
             return Ok(shard_layout);
         }
 
@@ -678,30 +1043,59 @@ impl EpochManager {
             return Ok(next_shard_layout.clone());
         };
 
+        // Skip the split if the shard no longer exists in the next layout
+        // (e.g. it was already split in a previous epoch). This should never happen
+        // given the resharding cooldown invariant.
+        if !next_shard_layout.shard_ids().any(|id| id == *shard_id) {
+            tracing::warn!(
+                target: "epoch_manager",
+                ?shard_id,
+                %boundary_account,
+                "dynamic resharding: shard no longer exists in next layout, skipping split"
+            );
+            return Ok(next_shard_layout.clone());
+        }
+
         tracing::info!(
             target: "epoch_manager",
             ?shard_id,
             %boundary_account,
             "dynamic resharding: shard selected for split, deriving new layout"
         );
-        let new_layout = next_shard_layout.derive_v3(boundary_account.clone(), || {
-            self.get_shard_layout_history(current_protocol_version)
-        });
+        // The layout being derived takes effect two epochs after the one being finalized.
+        // Best-effort: a metrics-only lookup must not fail the layout derivation.
+        if let Ok(epoch_info) = self.get_epoch_info(block_info.epoch_id()) {
+            let scheduled_epoch_height = epoch_info.epoch_height() + 2;
+            let shard_uid = ShardUId::from_shard_id_and_layout(*shard_id, next_shard_layout);
+            DYNAMIC_RESHARDING_SCHEDULED_EPOCH_HEIGHT
+                .with_label_values(&[shard_uid.to_string().as_str(), boundary_account.as_str()])
+                .set(scheduled_epoch_height as i64);
+        }
+        let new_layout = next_shard_layout
+            .derive_v3(boundary_account.clone(), || {
+                self.get_shard_layout_history(current_protocol_version, None)
+            })
+            .map_err(|err| EpochError::ShardingError(err.to_string()))?;
         Ok(new_layout)
     }
 
-    /// Get all shard layouts from the given protocol version (exclusive) back to genesis,
-    /// ordered from newest to oldest.
-    fn get_shard_layout_history(&self, protocol_version: ProtocolVersion) -> Vec<ShardLayout> {
+    /// Get all static shard layouts from the given `latest_protocol_version` (inclusive) back to
+    /// `earliest_protocol_version` (or genesis version if `None`), ordered from newest to oldest.
+    /// Protocol versions for which dynamic resharding is enabled are skipped.
+    fn get_shard_layout_history(
+        &self,
+        latest_protocol_version: ProtocolVersion,
+        earliest_protocol_version: Option<ProtocolVersion>,
+    ) -> Vec<ShardLayout> {
         let mut layouts = Vec::new();
-        let genesis_protocol_version = self.config.genesis_protocol_version();
+        let earliest_protocol_version =
+            earliest_protocol_version.unwrap_or_else(|| self.config.genesis_protocol_version());
 
-        // We don't include `protocol_version`, because this method will be called at the epoch
-        // when dynamic resharding is scheduled for the first time. This means that `EpochConfig`
-        // for `protocol_version` uses a dynamic layout, so `get_shard_layout_from_protocol_version`
-        // would panic if we call it.
-        for version in (genesis_protocol_version..protocol_version).rev() {
-            let layout = self.get_shard_layout_from_protocol_version(version);
+        for version in (earliest_protocol_version..=latest_protocol_version).rev() {
+            // Skip protocol versions with dynamic layout
+            let Some(layout) = self.get_static_shard_layout_for_protocol_version(version) else {
+                continue;
+            };
             // avoid duplicates if layout doesn't change
             if layouts.last() != Some(&layout) {
                 layouts.push(layout);
@@ -711,27 +1105,25 @@ impl EpochManager {
         layouts
     }
 
-    /// Checks if resharding can be scheduled in 2 epochs from now (assuming `block_info` belongs
+    /// Checks if resharding can be scheduled in 2 epochs from now (assuming `block_hash` belongs
     /// to the current epoch), based on `min_epochs_between_resharding`.
     ///
-    /// Returns `true` if no resharding occurred in the last N epochs (including the next one).
+    /// Returns `true` if no resharding occurred in the last `min_epochs_between_resharding`
+    /// epochs (including the next one).
     fn can_reshard(
         &self,
-        block_info: &BlockInfo,
-        min_epochs_between_resharding: u64,
+        block_hash: &CryptoHash,
+        min_epochs_between_resharding: NonZeroEpochHeight,
     ) -> Result<bool, EpochError> {
-        if min_epochs_between_resharding == 0 {
-            return Ok(true);
-        }
-
-        let next_epoch_id = self.get_next_epoch_id_from_info(block_info)?;
+        let block_info = self.get_block_info(block_hash)?;
+        let next_epoch_id = self.get_next_epoch_id_from_info(&block_info)?;
         let next_epoch_info = self.get_epoch_info(&next_epoch_id)?;
 
         // last_resharding() returns `None` if no resharding happened since dynamic resharding
         // has been enabled. It is theoretically possible that a static resharding was scheduled
         // right before enabling dynamic resharding, but we assume this didn't happen.
         let can_reshard = next_epoch_info.last_resharding().is_none_or(|last_resharding| {
-            next_epoch_info.epoch_height() - last_resharding >= min_epochs_between_resharding
+            next_epoch_info.epoch_height() - last_resharding >= min_epochs_between_resharding.get()
         });
         Ok(can_reshard)
     }
@@ -810,11 +1202,18 @@ impl EpochManager {
             &next_shard_layout,
             block_info,
         )?;
-        let has_same_shard_layout = next_next_shard_layout == next_shard_layout;
 
+        let has_same_shard_layout = next_next_shard_layout == next_shard_layout;
         let last_resharding = (!has_same_shard_layout)
             .then(|| next_epoch_info.epoch_height() + 1)
             .or_else(|| next_epoch_info.last_resharding());
+
+        let strategy = AssignmentStrategy::select(
+            next_next_epoch_version,
+            &next_shard_layout,
+            &next_next_shard_layout,
+        );
+        RESHARDING_ASSIGNMENT_STRATEGY.with_label_values(&[strategy.metrics_label()]).inc();
 
         let next_next_epoch_info = match proposals_to_epoch_info(
             &next_next_epoch_config,
@@ -826,7 +1225,7 @@ impl EpochManager {
             minted_amount,
             next_next_epoch_version,
             next_next_shard_layout.clone(),
-            has_same_shard_layout,
+            &strategy,
             last_resharding,
         ) {
             Ok(next_next_epoch_info) => next_next_epoch_info,
@@ -864,9 +1263,20 @@ impl EpochManager {
         block_info: BlockInfo,
         rng_seed: RngSeed,
     ) -> Result<EpochStoreUpdateAdapter<'static>, EpochError> {
-        self.record_block_info_impl(block_info, rng_seed)
+        let current_hash = *block_info.hash();
+        let result = self.record_block_info_impl(block_info, rng_seed);
+        if result.is_err() {
+            // Callers drop the store update on error, so the entries cached alongside it must
+            // go too, or other readers see values that were never written. Popping a key that
+            // does hold a committed value is harmless: both caches are read-through, so the
+            // next read loads it from the store again.
+            self.blocks_info.pop(&current_hash);
+            self.epochs_info.pop(&EpochId(current_hash));
+        }
+        result
     }
 
+    /// Call through `record_block_info`: it undoes the cache writes when this fails.
     fn record_block_info_impl(
         &mut self,
         mut block_info: BlockInfo,
@@ -881,11 +1291,31 @@ impl EpochManager {
                 assert_eq!(block_info.proposals_iter().len(), 0);
                 let pre_genesis_epoch_id = EpochId::default();
                 let genesis_epoch_info = self.get_epoch_info(&pre_genesis_epoch_id)?;
+                let genesis_height = block_info.height();
                 self.save_block_info(&mut store_update, Arc::new(block_info))?;
                 self.save_epoch_info(
                     &mut store_update,
                     &EpochId(current_hash),
-                    genesis_epoch_info,
+                    Arc::clone(&genesis_epoch_info),
+                )?;
+                // Chunks anchored at genesis (height genesis + 2) belong to the
+                // first real epoch (`EpochId::default()`), whose validator set is
+                // the genesis epoch info; chunks at genesis + 1 and below have no
+                // grandparent and use the canonical sampler.
+                let genesis_shard_layout = self.get_shard_layout(&pre_genesis_epoch_id)?;
+                self.seed_chunk_producers(
+                    &mut store_update,
+                    &SeedAnchor {
+                        hash: current_hash,
+                        height: genesis_height,
+                        final_hash: CryptoHash::default(),
+                        final_height: genesis_height,
+                    },
+                    SampleEpoch {
+                        epoch_id: &pre_genesis_epoch_id,
+                        epoch_info: genesis_epoch_info.as_ref(),
+                        shard_layout: &genesis_shard_layout,
+                    },
                 )?;
             } else {
                 let prev_block_info = self.get_block_info(block_info.prev_hash())?;
@@ -908,17 +1338,31 @@ impl EpochManager {
                     *block_info.epoch_first_block_mut() = *prev_block_info.epoch_first_block();
                 }
 
-                if is_epoch_start {
-                    self.save_epoch_start(
-                        &mut store_update,
-                        block_info.epoch_id(),
-                        block_info.height(),
-                    )?;
-                }
-
                 let block_info = Arc::new(block_info);
                 // Save current block info.
                 self.save_block_info(&mut store_update, Arc::clone(&block_info))?;
+                // Seed chunk producers anchored at this block (chunks at height + 2)
+                // so every driver (chain, replay, tests) records them; the aggregator
+                // and the consensus reader read these rows for the block's grandchildren.
+                {
+                    let epoch_id = *block_info.epoch_id();
+                    let epoch_info = self.get_epoch_info(&epoch_id)?;
+                    let shard_layout = self.get_shard_layout(&epoch_id)?;
+                    self.seed_chunk_producers(
+                        &mut store_update,
+                        &SeedAnchor {
+                            hash: *block_info.hash(),
+                            height: block_info.height(),
+                            final_hash: *block_info.last_final_block_hash(),
+                            final_height: block_info.last_finalized_height(),
+                        },
+                        SampleEpoch {
+                            epoch_id: &epoch_id,
+                            epoch_info: epoch_info.as_ref(),
+                            shard_layout: &shard_layout,
+                        },
+                    )?;
+                }
                 if block_info.last_finalized_height() > self.largest_final_height {
                     self.largest_final_height = block_info.last_finalized_height();
 
@@ -936,6 +1380,20 @@ impl EpochManager {
                 if self.is_next_block_in_next_epoch(&block_info)? {
                     self.finalize_epoch(&mut store_update, &block_info, &current_hash, rng_seed)?;
                 }
+
+                // Deliberately after every fallible step, so a failed record leaves no stale
+                // `epoch_id_to_start` entry. Safe here because nothing above reads it back.
+                if is_epoch_start {
+                    self.save_epoch_start(
+                        &mut store_update,
+                        block_info.epoch_id(),
+                        block_info.height(),
+                    )?;
+                }
+
+                // `check_protocol_version` reads this before commit, while the cache holds
+                // the only readable copy. Keep it most recently used.
+                self.blocks_info.put(current_hash, block_info);
             }
         }
         Ok(store_update)
@@ -1115,7 +1573,8 @@ impl EpochManager {
         self.is_next_block_in_next_epoch(&block_info)
     }
 
-    /// Returns true if the block after the one being produced will belong to a new epoch.
+    /// Like `is_next_block_epoch_start`, but works for blocks not yet in the store.
+    /// Used during block production to decide whether to include `shard_split` in the header.
     ///
     /// Parameters:
     ///  - `block_height`: the height of the block being produced
@@ -1127,12 +1586,50 @@ impl EpochManager {
         parent_hash: &CryptoHash,
         last_final_block_hash: &CryptoHash,
     ) -> Result<bool, EpochError> {
+        // If the block being produced starts a new epoch, it can't also be the
+        // last block of that epoch (the epoch just started). This check is
+        // needed because `is_next_block_in_next_epoch_impl` uses the parent's
+        // epoch boundaries and would incorrectly return true when the parent
+        // is the last block of the previous epoch.
+        if self.is_next_block_epoch_start(parent_hash)? {
+            return Ok(false);
+        }
         let last_final_block_height = self.get_block_info(last_final_block_hash)?.height();
         let parent_info = self.get_block_info(parent_hash)?;
         let epoch_first_block = parent_info.epoch_first_block();
         self.is_next_block_in_next_epoch_impl(
             block_height,
             last_final_block_height,
+            epoch_first_block,
+        )
+    }
+
+    /// Like `is_produced_block_last_in_epoch`, but checks if the **next** block will be last
+    /// in the epoch, not the one currently produced. Due to how block finalization works, this
+    /// method **can produce false positives**, but will never return a false negative.
+    /// Used to check if proposed_split should be computed for a shard.
+    ///
+    /// Parameters:
+    ///  - `block_height`: the height of the block being produced
+    ///  - `parent_hash`: hash of the parent block (the block we're building on top of)
+    pub fn is_next_block_possibly_last_in_epoch(
+        &self,
+        block_height: BlockHeight,
+        parent_hash: &CryptoHash,
+    ) -> Result<bool, EpochError> {
+        // Avoid checking the wrong epoch if parent is the last block of an epoch.
+        if self.is_next_block_epoch_start(parent_hash)? {
+            return Ok(false);
+        }
+        let parent_info = self.get_block_info(parent_hash)?;
+        let epoch_first_block = parent_info.epoch_first_block();
+        // At block_height+1, last_final_height is at most block_height-1.
+        // This can lead to false positive result, if previous block doesn't get finalized
+        // before the next block is produced, but it will never give a false negative.
+        let max_last_final_height = block_height.saturating_sub(1);
+        self.is_next_block_in_next_epoch_impl(
+            block_height + 1,
+            max_last_final_height,
             epoch_first_block,
         )
     }
@@ -1448,6 +1945,7 @@ impl EpochManager {
             prev_epoch_kickout,
             epoch_start_height,
             epoch_height,
+            validator_reward_paid_prev_epoch: cur_epoch_info.validator_reward().clone(),
         })
     }
 
@@ -1512,9 +2010,20 @@ impl EpochManager {
     }
 
     /// Returns true if the next block after `block_info` will be in the next epoch.
-    fn is_next_block_in_next_epoch(&self, block_info: &BlockInfo) -> Result<bool, EpochError> {
+    pub(crate) fn is_next_block_in_next_epoch(
+        &self,
+        block_info: &BlockInfo,
+    ) -> Result<bool, EpochError> {
         if block_info.is_genesis() {
             return Ok(true);
+        }
+        // In SPICE, do not transition to the next epoch if the last certified
+        // block's epoch is different from the current block epoch. This
+        // prevents execution from lagging more than one epoch behind.
+        if let Some(last_certified_block_epoch) = block_info.last_certified_block_epoch() {
+            if last_certified_block_epoch != block_info.epoch_id() {
+                return Ok(false);
+            }
         }
         self.is_next_block_in_next_epoch_impl(
             block_info.height(),
@@ -1560,15 +2069,24 @@ impl EpochManager {
             Ok(shard_layout.clone())
         } else {
             let protocol_version = epoch_info.protocol_version();
-            Ok(self.config.for_protocol_version(protocol_version).static_shard_layout())
+            self.get_static_shard_layout_for_protocol_version(protocol_version).ok_or_else(|| {
+                EpochError::ShardingError(format!(
+                    "shard layout missing. epoch_id={:?} protocol_version={}",
+                    epoch_id, protocol_version
+                ))
+            })
         }
     }
 
-    // TODO(dynamic_resharding): remove this method
-    pub fn get_shard_layout_from_protocol_version(
+    /// Get *static* shard layout for the given protocol version. If the protocol version uses
+    /// dynamic resharding, there is no specific layout assigned to that version, so this method
+    /// returns `None`.
+    ///
+    /// **Tip:** Consider using `get_shard_layout` instead.
+    pub fn get_static_shard_layout_for_protocol_version(
         &self,
         protocol_version: ProtocolVersion,
-    ) -> ShardLayout {
+    ) -> Option<ShardLayout> {
         self.config.for_protocol_version(protocol_version).static_shard_layout()
     }
 
@@ -1596,8 +2114,14 @@ impl EpochManager {
         Ok(())
     }
 
+    /// Whether the block was already recorded, asked of the store rather than the
+    /// `blocks_info` cache: callers can drop the returned update even after a successful
+    /// record, so a cache hit does not mean the rows were written. Trade-off: a second
+    /// recorder of the same block between a record returning and its caller committing is
+    /// no longer deduplicated. Recording is deterministic and the writes are insert-only,
+    /// so that costs duplicate work, not correctness.
     fn has_block_info(&self, hash: &CryptoHash) -> Result<bool, EpochError> {
-        match self.get_block_info(hash) {
+        match self.store.get_block_info(hash) {
             Ok(_) => Ok(true),
             Err(EpochError::MissingBlock(_)) => Ok(false),
             Err(err) => Err(err),
@@ -1606,6 +2130,14 @@ impl EpochManager {
 
     pub fn get_block_info(&self, hash: &CryptoHash) -> Result<Arc<BlockInfo>, EpochError> {
         self.blocks_info.get_or_try_put(*hash, |hash| self.store.get_block_info(hash).map(Arc::new))
+    }
+
+    /// Read without changing the cache: a full-epoch walk must not evict uncommitted blocks.
+    fn peek_block_info(&self, hash: &CryptoHash) -> Result<Arc<BlockInfo>, EpochError> {
+        if let Some(block_info) = self.blocks_info.lock().peek(hash) {
+            return Ok(Arc::clone(block_info));
+        }
+        self.store.get_block_info(hash).map(Arc::new)
     }
 
     fn save_block_info(
@@ -1629,6 +2161,9 @@ impl EpochManager {
         Ok(())
     }
 
+    /// Fork-order-dependent across same-parent boundary siblings (last `save_epoch_start`
+    /// wins) — do not use on consensus paths; use `get_epoch_start_height` (the `BlockInfo`
+    /// walk) instead.
     fn get_epoch_start_from_epoch_id(&self, epoch_id: &EpochId) -> Result<BlockHeight, EpochError> {
         self.epoch_id_to_start
             .get_or_try_put(*epoch_id, |epoch_id| self.store.get_epoch_start(epoch_id))
@@ -1720,22 +2255,12 @@ impl EpochManager {
             return Ok(None);
         }
 
-        if cfg!(debug) {
-            let agg_hash = self.epoch_info_aggregator.last_block_hash;
-            let agg_height = self.get_block_info(&agg_hash)?.height();
-            let block_height = self.get_block_info(block_hash)?.height();
-            assert!(
-                agg_height < block_height,
-                "#{agg_hash} {agg_height} >= #{block_hash} {block_height}",
-            );
-        }
-
-        let epoch_id = *self.get_block_info(block_hash)?.epoch_id();
+        let mut block_info = self.peek_block_info(block_hash)?;
+        let epoch_id = *block_info.epoch_id();
         let epoch_info = self.get_epoch_info(&epoch_id)?;
         let shard_layout = self.get_shard_layout(&epoch_id)?;
 
         let mut aggregator = EpochInfoAggregator::new(epoch_id, *block_hash);
-        let mut cur_hash = *block_hash;
         Ok(Some(loop {
             #[cfg(test)]
             {
@@ -1743,10 +2268,6 @@ impl EpochManager {
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
 
-            // To avoid cloning BlockInfo we need to first get reference to the
-            // current block, but then drop it so that we can call
-            // get_block_info for previous block.
-            let block_info = self.get_block_info(&cur_hash)?;
             let different_epoch = &epoch_id != block_info.epoch_id();
 
             if different_epoch || block_info.is_genesis() {
@@ -1760,9 +2281,14 @@ impl EpochManager {
             }
 
             let prev_hash = *block_info.prev_hash();
-            let (prev_height, prev_epoch) = match self.get_block_info(&prev_hash) {
-                Ok(info) => (info.height(), *info.epoch_id()),
-                Err(EpochError::MissingBlock(_)) => {
+            let prev_block_info = match self.peek_block_info(&prev_hash) {
+                Ok(info) => Some(info),
+                Err(EpochError::MissingBlock(_)) => None,
+                Err(e) => return Err(e),
+            };
+            let (prev_height, prev_epoch) = match &prev_block_info {
+                Some(info) => (info.height(), *info.epoch_id()),
+                None => {
                     // In the case of epoch sync, we may not have the BlockInfo for the last final block
                     // of the epoch. In this case, check for this special case.
                     // TODO(11931): think of a better way to do this.
@@ -1777,11 +2303,21 @@ impl EpochManager {
                         return Err(EpochError::MissingBlock(prev_hash));
                     }
                 }
-                Err(e) => return Err(e),
             };
 
-            let block_info = self.get_block_info(&cur_hash)?;
-            aggregator.update_tail(&block_info, &epoch_info, &shard_layout, prev_height);
+            let chunk_producers = self.anchored_chunk_producers_for_aggregator(
+                &epoch_id,
+                &epoch_info,
+                &shard_layout,
+                prev_block_info.as_deref(),
+            );
+            aggregator.update_tail(
+                &block_info,
+                &epoch_info,
+                &shard_layout,
+                prev_height,
+                chunk_producers.as_ref(),
+            );
 
             if prev_hash == self.epoch_info_aggregator.last_block_hash {
                 // We’ve reached sync point of the old aggregator.  If old
@@ -1790,8 +2326,306 @@ impl EpochManager {
                 break (aggregator, epoch_id != prev_epoch);
             }
 
-            cur_hash = prev_hash;
+            // A missing parent is valid only if the walk stops before reaching it.
+            block_info = prev_block_info.ok_or(EpochError::MissingBlock(prev_hash))?;
         }))
+    }
+
+    /// Chunk producers of the block built on `prev_block_info`, read from the rows seeded at
+    /// its grandparent, so kickout stats count the producers consensus resolved. Returns
+    /// `None` when EarlyKickout is off, the parent is missing or genesis, or the grandparent is
+    /// missing or in another epoch. The caller then samples at `prev_height + 1`. A shard whose
+    /// row is missing or names an unknown account is sampled at `anchor.height + 2`.
+    fn anchored_chunk_producers_for_aggregator(
+        &self,
+        epoch_id: &EpochId,
+        epoch_info: &EpochInfo,
+        shard_layout: &ShardLayout,
+        prev_block_info: Option<&BlockInfo>,
+    ) -> Option<HashMap<ShardId, ValidatorId>> {
+        if !ProtocolFeature::EarlyKickout.enabled(epoch_info.protocol_version()) {
+            return None;
+        }
+        // Missing prev `BlockInfo` is the epoch-sync special case handled by
+        // the caller; resolve that block with the legacy sampler.
+        let prev_block_info = prev_block_info?;
+        if prev_block_info.is_genesis() {
+            return None;
+        }
+        let anchor = *prev_block_info.prev_hash();
+        let anchor_block_info = self.peek_block_info(&anchor).ok()?;
+        if anchor_block_info.epoch_id() != epoch_id {
+            return None;
+        }
+        // Reproduce what the writer stored at the anchor: a sample at
+        // `anchor.height + 2`, not the chunk height. They differ only when
+        // `prev` skipped heights above `anchor` (e.g. post epoch-sync).
+        let anchor_sample_height =
+            anchor_block_info.height() + CHUNK_GRANDPARENT_ANCHOR_HEIGHT_OFFSET;
+        let mut chunk_producers = HashMap::new();
+        for shard_id in shard_layout.shard_ids() {
+            let key = get_block_shard_id(&anchor, shard_id);
+            let validator_id = match self
+                .store
+                .store_ref()
+                .get_ser::<ValidatorStake>(DBCol::ChunkProducers, &key)
+            {
+                None => {
+                    // Tolerated on this stats path: canonical sampling is
+                    // exact wherever the kickout blacklist is empty (e.g.
+                    // epoch-sync boundary tails, or blocks recorded before this
+                    // column existed). The consensus reader
+                    // `get_chunk_producer_info_anchored` keeps the strict
+                    // `ChunkProducerNotInDB` guard.
+                    tracing::debug!(
+                        target: "epoch_tracker",
+                        ?anchor,
+                        %shard_id,
+                        "chunk producer row absent during aggregation, sampling canonically",
+                    );
+                    epoch_info.sample_chunk_producer(
+                        shard_layout,
+                        shard_id,
+                        anchor_sample_height,
+                    )?
+                }
+                Some(stake) => match epoch_info.get_validator_id(stake.account_id()).copied() {
+                    Some(validator_id) => validator_id,
+                    None => {
+                        // A stored account outside `epoch_info` should not
+                        // happen in correct operation, but on this stats path
+                        // fall back to canonical sampling rather than panic.
+                        tracing::debug!(
+                            target: "epoch_tracker",
+                            ?anchor,
+                            %shard_id,
+                            "chunk producer not in epoch during aggregation, sampling canonically",
+                        );
+                        epoch_info.sample_chunk_producer(
+                            shard_layout,
+                            shard_id,
+                            anchor_sample_height,
+                        )?
+                    }
+                },
+            };
+            chunk_producers.insert(shard_id, validator_id);
+        }
+        Some(chunk_producers)
+    }
+
+    /// The kickout blacklist as of a given last-final basis (`final_hash`,
+    /// `final_height`), for sampling in `epoch` (the anchor's own epoch). Single
+    /// implementation of the basis shared by the seeder and the
+    /// `get_chunk_producer_blacklist` accessor, so the two can't drift and the
+    /// live read always agrees with the stored row. Empty at genesis (no
+    /// last-final block yet).
+    fn chunk_producer_blacklist_at_anchor(
+        &self,
+        final_hash: &CryptoHash,
+        final_height: BlockHeight,
+        epoch: &SampleEpoch<'_>,
+    ) -> Result<Arc<ChunkProducerBlacklist>, EpochError> {
+        if *final_hash == CryptoHash::default() {
+            return Ok(Arc::new(ChunkProducerBlacklist::empty()));
+        }
+        // Skip the epoch walk when the blacklist is empty by rule. At the sync point,
+        // use the aggregator: epoch sync may leave that block without `BlockInfo`.
+        let final_epoch_id = if *final_hash == self.epoch_info_aggregator.last_block_hash {
+            self.epoch_info_aggregator.epoch_id
+        } else {
+            *self.get_block_info(final_hash)?.epoch_id()
+        };
+        if final_epoch_id != *epoch.epoch_id {
+            return Ok(Arc::new(ChunkProducerBlacklist::empty()));
+        }
+        // Fork siblings can overwrite `DBCol::EpochStart`; derive the start from ancestry.
+        // A missing last final block is an error, because treating it as grace could change
+        // consensus.
+        let epoch_start = self.get_epoch_start_height(final_hash)?;
+        let blocks_into_epoch = final_height.saturating_sub(epoch_start);
+        if blocks_into_epoch < early_kickout_epoch_grace_blocks() {
+            return Ok(Arc::new(ChunkProducerBlacklist::empty()));
+        }
+        self.chunk_producer_blacklists.get_or_try_put(*final_hash, |_| {
+            let aggregator = self.get_epoch_info_aggregator_upto_last(final_hash)?;
+            Ok(Arc::new(blacklist_for_epoch(
+                &aggregator,
+                epoch.epoch_id,
+                epoch.epoch_info,
+                epoch.shard_layout,
+                blocks_into_epoch,
+            )))
+        })
+    }
+
+    /// Seed `DBCol::ChunkProducers` for chunks anchored at `anchor.hash` (the
+    /// grandparent anchor of chunks at height `anchor.height +
+    /// CHUNK_GRANDPARENT_ANCHOR_HEIGHT_OFFSET`). No-op unless EarlyKickout is
+    /// enabled for the anchor's own epoch (`epoch`). Producers are always sampled
+    /// from the anchor's own epoch: `get_chunk_producer_info_anchored` consumes
+    /// the row only when the chunk's epoch equals the anchor's epoch, so a
+    /// last-of-epoch anchor's row (its grandchild at `height + 2` falls in the
+    /// next epoch) is not read on any honest path — no cross-epoch prediction
+    /// needed. (The row is not literally dead: the best-effort V2 resolver can
+    /// read it with a sender-claimed epoch on the parent-missing branch. That
+    /// non-consensus path is signature-gated and exists under either seeding
+    /// layout; the layout choice only changes which shard-id keys carry rows.)
+    ///
+    /// Writes into `store_update` so the rows commit atomically with the block's
+    /// `BlockInfo`. Gating on the anchor's *own* epoch (not the epoch after)
+    /// avoids seeding dead rows for last-of-epoch anchors across an activation edge.
+    ///
+    /// The blacklist basis is the anchor's last-final block (`anchor.final_hash`), not the
+    /// anchor itself: it is header-derived, so identical across nodes for a canonical anchor.
+    /// That determinism is required because the seeded row is read verbatim by
+    /// `get_chunk_producer_info_anchored`. It also keeps the walk off the growing not-yet-final
+    /// suffix during a finality stall.
+    fn seed_chunk_producers(
+        &self,
+        store_update: &mut EpochStoreUpdateAdapter,
+        anchor: &SeedAnchor,
+        epoch: SampleEpoch,
+    ) -> Result<(), EpochError> {
+        if !ProtocolFeature::EarlyKickout.enabled(epoch.epoch_info.protocol_version()) {
+            return Ok(());
+        }
+        // Via the shared helper, not the `get_chunk_producer_blacklist` adapter: the
+        // adapter re-takes `self.read()` and would deadlock under the seeder's write lock.
+        let computed = self.chunk_producer_blacklist_at_anchor(
+            &anchor.final_hash,
+            anchor.final_height,
+            &epoch,
+        )?;
+        let ChunkProducerBlacklist { blacklist, shard_stats } = computed.as_ref();
+        // Emit only when seeding to avoid counting consensus reads. Clear retired shards
+        // and zero shards without candidates, which are absent from `shard_stats`.
+        EARLY_KICKOUT_BLACKLIST_SIZE.reset();
+        for shard_id in epoch.shard_layout.shard_ids() {
+            let raw = shard_stats.get(&shard_id).map_or(0, |s| s.raw_candidate_count);
+            EARLY_KICKOUT_BLACKLIST_SIZE
+                .with_label_values(&[&shard_id.to_string()])
+                .set(raw as i64);
+        }
+        for (shard_id, stats) in shard_stats {
+            if stats.safety_valve_fired() {
+                EARLY_KICKOUT_SAFETY_VALVE_FIRED.with_label_values(&[&shard_id.to_string()]).inc();
+                if let Some(kept) = stats.kept {
+                    tracing::warn!(
+                        target: "early_kickout",
+                        %shard_id,
+                        kept = %epoch.epoch_info.validator_account_id(kept),
+                        "safety valve: kept least-bad producer"
+                    );
+                }
+            }
+        }
+        self.seed_chunk_producer_rows(
+            store_update,
+            &anchor.hash,
+            anchor.height,
+            epoch.epoch_info,
+            epoch.shard_layout,
+            blacklist,
+        );
+        Ok(())
+    }
+
+    /// Sample each shard's chunk producer at the anchor offset, excluding the
+    /// per-shard `blacklist`, and write the rows into `store_update`. Shared by
+    /// the record-block and epoch-sync seeders, which differ only in how the
+    /// blacklist is obtained.
+    fn seed_chunk_producer_rows(
+        &self,
+        store_update: &mut EpochStoreUpdateAdapter,
+        block_hash: &CryptoHash,
+        block_height: BlockHeight,
+        sample_epoch_info: &EpochInfo,
+        sample_shard_layout: &ShardLayout,
+        blacklist: &HashMap<ShardId, HashSet<ValidatorId>>,
+    ) {
+        let empty = HashSet::new();
+        let height = block_height + CHUNK_GRANDPARENT_ANCHOR_HEIGHT_OFFSET;
+        for shard_id in sample_shard_layout.shard_ids() {
+            let shard_blacklist = blacklist.get(&shard_id).unwrap_or(&empty);
+            let sampled = sample_epoch_info.sample_chunk_producer_excluding(
+                sample_shard_layout,
+                shard_id,
+                height,
+                shard_blacklist,
+            );
+            // The blacklist's safety valve (compute_chunk_producer_blacklist) never
+            // excludes every producer on a shard, so the sampler must yield one for any
+            // shard that has producers. A `None` here means the shard's settlement is
+            // empty (nothing to seed) — anything else means the safety valve was
+            // weakened and a shard was left with no eligible producer.
+            debug_assert!(
+                sampled.is_some()
+                    || sample_shard_layout
+                        .get_shard_index(shard_id)
+                        .ok()
+                        .and_then(|i| sample_epoch_info.chunk_producers_settlement().get(i))
+                        .is_none_or(|s| s.is_empty()),
+                "kickout seeder excluded every producer on shard {shard_id}",
+            );
+            if let Some(validator_id) = sampled {
+                let validator_stake = sample_epoch_info.get_validator(validator_id);
+                // A slot was reassigned iff its plain (non-excluded) pick is itself blacklisted.
+                // Testing `plain != sampled` would be wrong: the excluding sampler renormalizes the
+                // eligible set, so it can pick a different producer even when the plain pick was fine.
+                if !shard_blacklist.is_empty() {
+                    let plain = sample_epoch_info.sample_chunk_producer(
+                        sample_shard_layout,
+                        shard_id,
+                        height,
+                    );
+                    if let Some(plain) = plain.filter(|p| shard_blacklist.contains(p)) {
+                        EARLY_KICKOUT_CHUNK_PRODUCER_REASSIGNED
+                            .with_label_values(&[&shard_id.to_string()])
+                            .inc();
+                        tracing::debug!(
+                            target: "epoch_manager",
+                            %shard_id,
+                            height,
+                            kicked = %sample_epoch_info.get_validator(plain).account_id(),
+                            reassigned_to = %validator_stake.account_id(),
+                            "early kickout: chunk producer slot reassigned",
+                        );
+                    }
+                }
+                store_update.set_chunk_producer(block_hash, shard_id, &validator_stake);
+            }
+        }
+    }
+
+    /// Seed chunk producers for a block that is the first block of its epoch, so
+    /// chunks anchored at it belong to that same epoch. Used by the epoch-sync
+    /// path, which installs the current epoch's first `BlockInfo` outside
+    /// `record_block_info`.
+    ///
+    /// Uses an empty blacklist: the first block of an epoch has no in-epoch stats
+    /// yet. This also sidesteps the aggregator walk in `seed_chunk_producers` —
+    /// the epoch-sync block lives only in the pending `store_update`, so a walk
+    /// from it via `get_block_info` would fail with `MissingBlock`.
+    fn seed_chunk_producers_for_first_block(
+        &self,
+        store_update: &mut EpochStoreUpdateAdapter,
+        block_info: &BlockInfo,
+    ) -> Result<(), EpochError> {
+        let epoch_id = block_info.epoch_id();
+        let epoch_info = self.get_epoch_info(epoch_id)?;
+        let shard_layout = self.get_shard_layout(epoch_id)?;
+        if ProtocolFeature::EarlyKickout.enabled(epoch_info.protocol_version()) {
+            self.seed_chunk_producer_rows(
+                store_update,
+                block_info.hash(),
+                block_info.height(),
+                &epoch_info,
+                &shard_layout,
+                &HashMap::new(),
+            );
+        }
+        Ok(())
     }
 
     /// Get the shard split to include in the block header, if any.
@@ -1803,14 +2637,14 @@ impl EpochManager {
     /// Parameters:
     ///  - `protocol_version`: protocol version of the current epoch
     ///  - `parent_hash`: hash of the parent of the block being produced
-    ///  - `proposed_splits`: mapping containing all proposed shard splits from chunk headers
+    ///  - `chunk_headers`: chunk headers from the block, used to collect proposed shard splits
     ///
     /// Returns `Some((shard_id, boundary_account))` if a shard split should be scheduled.
     pub fn get_upcoming_shard_split(
         &self,
         protocol_version: ProtocolVersion,
         parent_hash: &CryptoHash,
-        proposed_splits: &HashMap<ShardId, TrieSplit>,
+        chunk_headers: &[ShardChunkHeader],
     ) -> Result<Option<(ShardId, AccountId)>, EpochError> {
         // Check if dynamic resharding is enabled
         let epoch_config = self.get_epoch_config(protocol_version);
@@ -1820,18 +2654,23 @@ impl EpochManager {
         };
 
         // Check if resharding is allowed based on epoch constraints
-        let parent_block_info = self.get_block_info(parent_hash)?;
-        let can_reshard = self.can_reshard(
-            &parent_block_info,
-            dynamic_resharding_config.min_epochs_between_resharding,
-        )?;
+        let can_reshard = self
+            .can_reshard(&parent_hash, dynamic_resharding_config.min_epochs_between_resharding)?;
         if !can_reshard {
             return Ok(None);
         }
 
+        // Collect proposed splits from chunk headers
+        let mut proposed_splits = HashMap::new();
+        for chunk_header in chunk_headers {
+            if let Some(split) = chunk_header.proposed_split() {
+                proposed_splits.insert(chunk_header.shard_id(), split.clone());
+            }
+        }
+
         // Pick the shard to split
         let Some((shard_id, split)) =
-            pick_shard_to_split(proposed_splits, dynamic_resharding_config)
+            pick_shard_to_split(&proposed_splits, dynamic_resharding_config)
         else {
             return Ok(None);
         };
@@ -1860,8 +2699,12 @@ pub fn pick_shard_to_split(
         }
     }
 
-    proposed_splits.iter().max_by_key(|(_, split)| split.total_memory()).map(|(shard_id, split)| {
-        debug_assert!(!config.block_split_shards.contains(shard_id));
-        (*shard_id, split.clone())
-    })
+    // We're using (total_memory, shard_id) tuple as key to enforce determinism in case two shards
+    // have the exacts same memory usage (very unlikely in production, but can happen in tests).
+    proposed_splits.iter().max_by_key(|(shard_id, split)| (split.total_memory(), *shard_id)).map(
+        |(shard_id, split)| {
+            debug_assert!(!config.block_split_shards.contains(shard_id));
+            (*shard_id, split.clone())
+        },
+    )
 }

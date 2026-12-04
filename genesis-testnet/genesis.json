@@ -1,15 +1,9 @@
 {
-  "protocol_version": 84,
+  "protocol_version": 88,
   "genesis_time": "2026-02-17T07:21:47.000000000Z",
   "chain_id": "bitinfinity-testnet",
   "genesis_height": 0,
   "num_block_producer_seats": 1,
-  "num_block_producer_seats_per_shard": [
-    1
-  ],
-  "avg_hidden_validator_seats_per_shard": [
-    0
-  ],
   "dynamic_resharding": false,
   "protocol_upgrade_stake_threshold": [
     4,
@@ -73,7 +67,6 @@
       "version": 0
     }
   },
-  "num_chunk_only_producer_seats": 300,
   "minimum_validators_per_shard": 1,
   "max_kickout_stake_perc": 100,
   "minimum_stake_ratio": [

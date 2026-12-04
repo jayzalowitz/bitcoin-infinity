@@ -84,7 +84,7 @@ impl ShardChunkHeaderInner {
     }
 
     #[inline]
-    pub fn prev_validator_proposals(&self) -> ValidatorStakeIter {
+    pub fn prev_validator_proposals(&self) -> ValidatorStakeIter<'_> {
         match self {
             Self::V1(inner) => ValidatorStakeIter::v1(&inner.prev_validator_proposals),
             Self::V2(inner) => ValidatorStakeIter::new(&inner.prev_validator_proposals),
@@ -251,6 +251,18 @@ impl ShardChunkHeaderInner {
         match self {
             Self::V1(_) | Self::V2(_) | Self::V3(_) | Self::V4(_) | Self::V5(_) => false,
             Self::V6(_) => true,
+        }
+    }
+
+    /// Returns whether this header version has the `proposed_split` field, regardless of whether
+    /// it's `Some` or `None`. Used when creating `ChunkHeaderView` to distinguish "field absent"
+    /// from "field present but None".
+    #[inline]
+    pub fn has_proposed_split_field(&self) -> bool {
+        match self {
+            Self::V1(_) | Self::V2(_) | Self::V3(_) | Self::V4(_) => false,
+            Self::V5(_) => true,
+            Self::V6(_) => false,
         }
     }
 

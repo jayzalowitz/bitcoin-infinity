@@ -1,18 +1,14 @@
+use crate::setup::builder::TestLoopBuilder;
+use crate::setup::env::TestLoopEnv;
+use crate::utils::account::create_account_ids;
+use crate::utils::rotating_validators_runner::RotatingValidatorsRunner;
 use itertools::Itertools as _;
-use near_async::time::Duration;
 use near_chain_configs::test_genesis::TestEpochConfigBuilder;
 use near_o11y::testonly::init_test_logger;
 use near_primitives::shard_layout::ShardLayout;
 use near_primitives::types::{AccountId, Balance, NumSeats};
 
-use crate::setup::builder::TestLoopBuilder;
-use crate::setup::env::TestLoopEnv;
-use crate::utils::account::create_account_ids;
-use crate::utils::rotating_validators_runner::RotatingValidatorsRunner;
-
 #[test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 fn test_validator_rotation() {
     init_test_logger();
 
@@ -26,11 +22,13 @@ fn test_validator_rotation() {
     let mut runner = RotatingValidatorsRunner::new(stake, validators.clone());
 
     let accounts = runner.all_validators_accounts();
+    // enough to stake + 1 near to pay for sending transactions.
+    let initial_balance = stake.checked_add(Balance::from_near(1)).unwrap();
     let seats: NumSeats = validators[0].len().try_into().unwrap();
     let genesis = TestLoopBuilder::new_genesis_builder()
         .epoch_length(7)
         .validators_spec(runner.genesis_validators_spec(seats, seats, seats))
-        .add_user_accounts_simple(&accounts, stake)
+        .add_user_accounts_simple(&accounts, initial_balance)
         .shard_layout(ShardLayout::single_shard())
         .build();
 
@@ -39,8 +37,7 @@ fn test_validator_rotation() {
         .genesis(genesis)
         .clients(accounts)
         .epoch_config_store(epoch_config_store)
-        .build()
-        .warmup();
+        .build();
 
     let client_actor_handle = env.node_datas[0].client_sender.actor_handle();
 
@@ -85,6 +82,4 @@ fn test_validator_rotation() {
 
     runner.run_for_an_epoch(&mut env);
     assert_current_validators(&env, &validators[1]);
-
-    env.shutdown_and_drain_remaining_events(Duration::seconds(10));
 }

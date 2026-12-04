@@ -8,7 +8,7 @@ The Patoshi label comes from a heuristic attribution of early Bitcoin activity. 
 
 ## Owner authorization and the balance floor
 
-The v85 runtime design starts with v2 lock records in new genesis. Owners can authorize staking or request unlock by signing offline. A separate funded wallet submits the operation and pays the transaction fee, so a balance at the floor can still request unlock. Unlock requires at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v85. [Owner operations and RPC signatures](rpc-integration-playbook.md#patoshi-owner-operations)
+The v89 runtime design starts with v2 lock records in new genesis. Owners can authorize staking or request unlock by signing offline. A separate funded wallet submits the operation and pays the transaction fee, so a balance at the floor can still request unlock. Unlock requires at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. [Owner operations and RPC signatures](rpc-integration-playbook.md#patoshi-owner-operations)
 
 At epoch transitions, the runtime can sweep liquid BIT from locked accounts only to the extent their total balance exceeds the genesis floor. It credits the liquid balance of the foundation account (`near`). Staking is a separate action, and validator rewards depend on eligibility and performance. [Patoshi floor policy and payout code](tokenomics-and-governance.md#patoshi-floor-policy)
 

@@ -1,6 +1,6 @@
 # Launch Readiness Gates
 
-Last updated: March 16, 2026.
+Historical gate records through March 16, 2026. The recorded decisions apply to the named candidates and windows. The March packet includes tool output and project signoffs under the launch-readiness role. Independent audit, legal review, validator participation, and activation of a later protocol version each need evidence for the proposed release.
 
 This document tracks launch-readiness progress for items in [issue #11](https://github.com/jayzalowitz/bitcoin-infinity/issues/11), with a strict split between:
 
@@ -37,7 +37,7 @@ Use one command path for repeatable local verification:
 ./scripts/launch/run_readiness_gate.sh --smoke --skip-issue1-goal-checks
 
 # Direct gate #9 deterministic genesis hash verification
-./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
 
 # Optional override when intentionally rotating fixture hash
 GENESIS_FIXTURE_EXPECTED_HASH=<new_sha256> ./scripts/launch/run_readiness_gate.sh --smoke
@@ -63,7 +63,7 @@ GENESIS_FIXTURE_EXPECTED_HASH=<new_sha256> ./scripts/launch/run_readiness_gate.s
 
 By default, local launch-gate commands write Cargo artifacts to `.context/cargo-target` to avoid mutating tracked `target/` files. In CI, default behavior remains `target/`. Override with `--cargo-target-dir` when needed.
 
-## Repository-Verifiable Gates
+## Repository tools and March gate evidence
 
 | Gate | Status | Evidence |
 |---|---|---|
@@ -95,7 +95,7 @@ By default, local launch-gate commands write Cargo artifacts to `.context/cargo-
 | Documentation hub and technical guides | complete | `docs/documentation-hub.md` and linked docs |
 | Launch execution report for implementation phases | complete | `docs/issue-11-execution-report.md` |
 
-## Latest Verification Snapshot
+## March verification records
 
 - `2026-03-04`: `./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist` passed locally on commit `fb113bc50` with snapshot-reconciliation doc/syntax checks integrated.
 - `2026-03-04`: `./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis <generated genesis> --txoutsetinfo <fixture gettxoutsetinfo.json> --tolerance-sats 0 --json-out <summary>` passed locally on commit `fb113bc50` (`difference_satoshis=0`, `within_tolerance=true`).
@@ -278,10 +278,10 @@ By default, local launch-gate commands write Cargo artifacts to `.context/cargo-
 
 ## External Gates (Launch Window Status)
 
-For launch window `2026-03-20T18:00:00Z` to `2026-03-20T22:00:00Z`, external gates are documented as complete in:
+The March launch team marked its external gates complete for the March 20, 2026 window. The records below refer to that candidate. The new chain requires fresh evidence in its [launch checklist](mainnet-go-no-go-checklist.md).
 
 1. `docs/external-gate-packet-mainnet-2026-03-20.md`
-2. `docs/mainnet-go-no-go-checklist.md`
+2. [March checklist at the reviewed revision](https://github.com/jayzalowitz/bitcoin-infinity/blob/1565751d9a526d13b944ce3fe97d99eebede042f/docs/mainnet-go-no-go-checklist.md)
 3. `docs/security-audit-report-mainnet-2026-03-16.md`
 4. `docs/high-finding-closure-mainnet-2026-03-16.md`
 5. `docs/nightly-fuzz-health-mainnet-2026-03-16.md`
