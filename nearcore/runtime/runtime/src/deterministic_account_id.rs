@@ -9,6 +9,7 @@ use near_primitives::errors::{ActionErrorKind, IntegerOverflowError, RuntimeErro
 use near_primitives::receipt::Receipt;
 use near_primitives::trie_key::TrieKey;
 use near_primitives::types::{AccountId, Balance};
+use near_primitives::version::ProtocolFeature;
 use near_primitives_core::deterministic_account_id::DeterministicAccountStateInit;
 use near_store::{StorageError, TrieUpdate};
 use near_vm_runner::logic::ProtocolVersion;
@@ -24,6 +25,19 @@ pub(crate) fn action_deterministic_state_init(
 ) -> Result<(), RuntimeError> {
     // See https://github.com/near/NEPs/blob/master/neps/nep-0616.md#account-state
     // for the detailed description around deterministic account state.
+    if ProtocolFeature::PatoshiOwnerAuthorization.enabled(apply_state.current_protocol_version)
+        && action
+            .state_init
+            .data()
+            .keys()
+            .any(|key| crate::bitcoin_tx::is_reserved_patoshi_storage_key(account_id, key))
+    {
+        result.result = Err(crate::bitcoin_tx::patoshi_action_error(
+            "Cannot initialize reserved Patoshi state",
+        )
+        .into());
+        return Ok(());
+    }
     let storage_usage_config = &apply_state.config.fees.storage_usage_config;
     let account = match maybe_account {
         Some(account) => account,

@@ -73,7 +73,7 @@ neard run --home ~/.bitinfinity/
 
 ### Phase 2: Full Features (When Bitcoin sync completes)
 - [ ] Real UTXO snapshot parsing
-- [ ] Patoshi coin identification and reassignment
+- [ ] Import heuristically attributed Patoshi address labels from CSV and preserve each matching address and allocation in the new BIT genesis
 - [ ] Bitcoin RPC compatibility layer
 - [ ] Multi-node validator network
 

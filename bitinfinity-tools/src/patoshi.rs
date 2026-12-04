@@ -1,35 +1,50 @@
-//! Identify and reassign Satoshi Nakamoto's Patoshi pattern coins
-//!
-//! The "Patoshi pattern" refers to blocks mined by a single entity (likely Satoshi)
-//! in Bitcoin's early days, identifiable by a distinctive nonce pattern.
-//! These addresses hold ~1.1M BTC that have never moved.
+//! Read the Bitcoin addresses whose snapshot balances receive Patoshi locks.
 
-use std::collections::{BTreeMap, HashSet};
+use bitcoin::{Address, Network};
+use std::collections::HashSet;
 use std::path::Path;
+use std::str::FromStr;
 
-/// Parse Patoshi addresses from a CSV reader.
-/// The CSV should have at least one column with Bitcoin addresses.
+/// Read a CSV with an optional `address` header, or addresses in the first
+/// column of a headerless file. Canonicalize and deduplicate mainnet addresses.
 pub fn load_patoshi_addresses_from_reader<R: std::io::Read>(
     reader: R,
 ) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
-    let mut addresses = HashSet::new();
-    let mut reader = csv::Reader::from_reader(reader);
-
-    for result in reader.records() {
-        let record = result?;
-        if let Some(addr) = record.get(0) {
-            let addr = addr.trim().to_string();
-            if !addr.is_empty() {
-                addresses.insert(addr);
-            }
-        }
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .trim(csv::Trim::All)
+        .from_reader(reader);
+    let mut records = reader.records();
+    let first = records.next().transpose()?.ok_or("Patoshi CSV is empty")?;
+    let mut columns = first
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.eq_ignore_ascii_case("address"));
+    let header = columns.next();
+    if columns.next().is_some() {
+        return Err("Patoshi CSV has multiple address columns".into());
     }
+    let address_column = header.map_or(0, |(index, _)| index);
+    let first_data_row = header.is_none().then_some(Ok(first));
 
+    let mut addresses = HashSet::new();
+    for result in first_data_row.into_iter().chain(records) {
+        let record = result?;
+        let line = record.position().map_or(0, csv::Position::line);
+        let address = record.get(address_column).unwrap_or_default();
+        let canonical = Address::from_str(address)
+            .and_then(|address| address.require_network(Network::Bitcoin))
+            .map_err(|error| {
+                format!("Invalid mainnet Bitcoin address on Patoshi CSV line {line}: {error}")
+            })?;
+        addresses.insert(canonical.to_string());
+    }
+    if addresses.is_empty() {
+        return Err("Patoshi CSV has no addresses".into());
+    }
     Ok(addresses)
 }
 
-/// Load Patoshi addresses from a CSV file.
-/// The CSV should have at least one column with Bitcoin addresses.
 pub fn load_patoshi_addresses(
     csv_path: &Path,
 ) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
@@ -44,73 +59,49 @@ pub fn load_patoshi_addresses(
     Ok(addresses)
 }
 
-/// Remove Patoshi addresses from the UTXO map and assign their combined balance
-/// to a target address.
-pub fn reassign_patoshi(
-    utxo_map: &mut BTreeMap<String, u64>,
-    patoshi_addresses: &HashSet<String>,
-    target_address: &str,
-) -> PatoshiReassignment {
-    let mut total_removed: u64 = 0;
-    let mut count_removed: usize = 0;
-
-    for addr in patoshi_addresses {
-        if let Some(balance) = utxo_map.remove(addr) {
-            total_removed += balance;
-            count_removed += 1;
-        }
-    }
-
-    // Add combined balance to target address
-    if total_removed > 0 {
-        *utxo_map.entry(target_address.to_string()).or_insert(0) += total_removed;
-    }
-
-    PatoshiReassignment {
-        total_satoshis: total_removed,
-        addresses_removed: count_removed,
-        target_address: target_address.to_string(),
-    }
-}
-
-pub struct PatoshiReassignment {
-    pub total_satoshis: u64,
-    pub addresses_removed: usize,
-    pub target_address: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_load_patoshi_addresses_from_reader_trims_and_deduplicates() {
-        let csv_data = b"address\n 1PatoshiAddr1 \n1PatoshiAddr2\n1PatoshiAddr1\n\n";
-        let parsed = load_patoshi_addresses_from_reader(&csv_data[..]).expect("csv should parse");
+    const BASE58: &str = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+    const SEGWIT: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
-        assert_eq!(parsed.len(), 2);
-        assert!(parsed.contains("1PatoshiAddr1"));
-        assert!(parsed.contains("1PatoshiAddr2"));
+    #[test]
+    fn reads_headerless_rows_and_canonicalizes_without_lowercasing_base58() {
+        let csv = format!(
+            " {BASE58} \n{BASE58}\n{}\n\n{SEGWIT}\n",
+            SEGWIT.to_uppercase()
+        );
+        let addresses = load_patoshi_addresses_from_reader(csv.as_bytes()).unwrap();
+        assert_eq!(
+            addresses,
+            HashSet::from([BASE58.to_owned(), SEGWIT.to_owned()])
+        );
     }
 
     #[test]
-    fn test_reassign_patoshi() {
-        let mut utxos = BTreeMap::new();
-        utxos.insert("1PatoshiAddr1".to_string(), 5_000_000_000);
-        utxos.insert("1PatoshiAddr2".to_string(), 3_000_000_000);
-        utxos.insert("1NormalAddr".to_string(), 1_000_000_000);
+    fn reads_named_address_column() {
+        let csv = format!("block, Address \n1,\"{BASE58}\"\n");
+        let addresses = load_patoshi_addresses_from_reader(csv.as_bytes()).unwrap();
+        assert_eq!(addresses, HashSet::from([BASE58.to_owned()]));
+    }
 
-        let mut patoshi = HashSet::new();
-        patoshi.insert("1PatoshiAddr1".to_string());
-        patoshi.insert("1PatoshiAddr2".to_string());
-
-        let result = reassign_patoshi(&mut utxos, &patoshi, "1TargetAddr");
-
-        assert_eq!(result.total_satoshis, 8_000_000_000);
-        assert_eq!(result.addresses_removed, 2);
-        assert_eq!(utxos.get("1TargetAddr"), Some(&8_000_000_000));
-        assert_eq!(utxos.get("1NormalAddr"), Some(&1_000_000_000));
-        assert!(!utxos.contains_key("1PatoshiAddr1"));
-        assert!(!utxos.contains_key("1PatoshiAddr2"));
+    #[test]
+    fn rejects_invalid_or_empty_csv() {
+        for input in [
+            "",
+            "address\n",
+            "address,address\n",
+            "address\n1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb\n",
+            "address\nmipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn\n",
+            "block,address\n1,\n",
+            "block,address\n1\n",
+            "unknown_header\n1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa\n",
+        ] {
+            assert!(
+                load_patoshi_addresses_from_reader(input.as_bytes()).is_err(),
+                "{input:?}"
+            );
+        }
     }
 }

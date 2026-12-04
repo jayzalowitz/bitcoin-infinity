@@ -16,7 +16,7 @@ use near_store::{
     KeyLookupMode, TrieUpdate, TrieUpdateValuePtr, has_promise_yield_receipt,
     has_promise_yield_status, set_promise_yield_status,
 };
-use near_vm_runner::logic::errors::{AnyError, InconsistentStateError, VMLogicError};
+use near_vm_runner::logic::errors::{AnyError, HostError, InconsistentStateError, VMLogicError};
 use near_vm_runner::logic::types::{
     ActionIndex, GlobalContractDeployMode, GlobalContractIdentifier, ReceiptIndex,
 };
@@ -133,6 +133,18 @@ impl<'a> RuntimeExt<'a> {
         self.current_protocol_version
     }
 
+    fn check_storage_write(&self, key: &[u8]) -> ExtResult<()> {
+        if ProtocolFeature::PatoshiOwnerAuthorization.enabled(self.current_protocol_version)
+            && crate::bitcoin_tx::is_reserved_patoshi_storage_key(&self.account_id, key)
+        {
+            return Err(HostError::GuestPanic {
+                panic_msg: "Cannot modify reserved Patoshi state".to_owned(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     pub fn chain_id(&self) -> String {
         self.epoch_info_provider.chain_id()
     }
@@ -151,6 +163,7 @@ impl<'a> External for RuntimeExt<'a> {
         key: &[u8],
         value: &[u8],
     ) -> ExtResult<Option<Vec<u8>>> {
+        self.check_storage_write(key)?;
         // SUBTLE: Storage writes don't actually touch anything in the trie, at least not during
         // the contract execution -- they just put a value as a prospective in a map in
         // `TrieUpdate`. However we do need to grab the value for the evicted result and for all
@@ -236,6 +249,7 @@ impl<'a> External for RuntimeExt<'a> {
         access_tracker: &mut dyn StorageAccessTracker,
         key: &[u8],
     ) -> ExtResult<Option<Vec<u8>>> {
+        self.check_storage_write(key)?;
         // SUBTLE: Storage removals don't actually touch anything in the trie, at least not during
         // the contract execution -- they just put a value as a prospective in a map in
         // `TrieUpdate`. However we do need to grab the value for the evicted result and for all

@@ -709,8 +709,7 @@ impl RuntimeAdapter for NightshadeRuntime {
             let near_crypto::PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
                 return Err(InvalidTxError::InvalidSignature);
             };
-            let derived_addresses = near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(secp_key);
-            if !derived_addresses.iter().any(|addr| addr == signer_id.as_str()) {
+            if !bitcoin_tx::matches_bitcoin_address(secp_key, signer_id, current_protocol_version) {
                 return Err(InvalidTxError::InvalidSignature);
             }
 
@@ -1003,14 +1002,11 @@ impl RuntimeAdapter for NightshadeRuntime {
                                     let PublicKey::SECP256K1(secp_key) = &recovered_public_key else {
                                         return Err(Error::InvalidTransactions);
                                     };
-                                    let derived_addresses =
-                                        near_crypto::bitcoin_utils::derive_all_bitcoin_addresses(
-                                            secp_key,
-                                        );
-                                    if !derived_addresses
-                                        .iter()
-                                        .any(|address| address == signer_id.as_str())
-                                    {
+                                    if !bitcoin_tx::matches_bitcoin_address(
+                                        secp_key,
+                                        signer_id,
+                                        protocol_version,
+                                    ) {
                                         return Err(Error::InvalidTransactions);
                                     }
 

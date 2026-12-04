@@ -167,6 +167,7 @@ pub fn maybe_auto_register_bitcoin_access_key(
     tx_hash_bytes: &[u8],
     block_height: BlockHeight,
     tx_nonce: Nonce,
+    protocol_version: ProtocolVersion,
 ) -> Result<bool, InvalidTxError> {
     if !bitcoin_tx::is_bitcoin_address(signer_id) {
         return Ok(false);
@@ -177,6 +178,7 @@ pub fn maybe_auto_register_bitcoin_access_key(
         tx_hash_bytes,
         signer_id,
         state_update,
+        protocol_version,
     )
     .map_err(|_| InvalidTxError::InvalidSignature)?;
 
@@ -1209,6 +1211,7 @@ mod tests {
             &tx_hash,
             1,
             1,
+            PROTOCOL_VERSION,
         )
         .expect("non-bitcoin signer should be ignored");
 
@@ -1238,6 +1241,7 @@ mod tests {
             &tx_hash,
             1,
             1,
+            PROTOCOL_VERSION,
         )
         .expect_err("invalid signature must be rejected");
         assert_eq!(err, InvalidTxError::InvalidSignature);
@@ -1377,6 +1381,7 @@ mod tests {
                 tx_hash.as_ref(),
                 &tx_signer_id,
                 state_update,
+                current_protocol_version,
             ) {
                 Ok((valid, _recovered_pubkey)) => {
                     if !valid {

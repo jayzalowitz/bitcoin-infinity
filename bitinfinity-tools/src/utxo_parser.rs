@@ -3,6 +3,8 @@
 //! Uses the `txoutset` crate to stream-parse the binary dump produced by
 //! Bitcoin Core's `dumptxoutset` RPC command.
 
+use bitcoin::hashes::Hash;
+use bitcoin::{Address, Network, PubkeyHash, Script};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -86,10 +88,18 @@ impl UtxoParser {
             let sats: u64 = u64::from(item.amount);
             total_satoshis += sats;
 
-            match item.address {
-                Some(addr) => {
-                    let addr_str = addr.to_string();
-                    *address_balances.entry(addr_str).or_insert(0) += sats;
+            let address = item.address.map(|address| address.to_string()).or_else(|| {
+                // txoutset reconstructs bare P2PK scripts but cannot compute their addresses.
+                // Match Bitcoin's conventional P2PKH identity using the key's original encoding.
+                let script = Script::from_bytes(item.script_pubkey.as_bytes());
+                script.p2pk_public_key()?;
+                let script_bytes = script.as_bytes();
+                let key_hash = PubkeyHash::hash(&script_bytes[1..script_bytes.len() - 1]);
+                Some(Address::p2pkh(key_hash, Network::Bitcoin).to_string())
+            });
+            match address {
+                Some(address) => {
+                    *address_balances.entry(address).or_insert(0) += sats;
                 }
                 None => {
                     // OP_RETURN, bare multisig, or other non-standard scripts

@@ -8,6 +8,7 @@ edition = "2021"
 cargo-fuzz = true
 
 [dependencies]
+bitcoin = "0.32"
 csv = "1.3"
 libfuzzer-sys = "0.4"
 

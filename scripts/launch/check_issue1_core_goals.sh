@@ -7,7 +7,7 @@ Usage: ./scripts/launch/check_issue1_core_goals.sh
 
 Runs targeted test suites that directly validate Issue #1 core-goal behavior:
   1) Bitcoin addresses as account IDs (near-account-id)
-  2) Patoshi reassignment + genesis tooling integrity (bitinfinity-tools)
+  2) Patoshi ownership preservation + genesis tooling integrity (bitinfinity-tools)
 USAGE
 }
 

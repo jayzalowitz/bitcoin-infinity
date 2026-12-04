@@ -328,7 +328,7 @@ check_site_launch_channels() {
   local required_patterns=(
     "Join Launch Updates Mailing List"
     "launch-updates@bitcoininfinity.io"
-    "https://github.com/infinitoshi/near-bit"
+    "https://github.com/jayzalowitz/bitcoin-infinity"
     "technical-whitepaper.md"
   )
 

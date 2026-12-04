@@ -4,46 +4,17 @@ Status: Draft for technical and policy review
 
 ## Context
 
-Patoshi-related balances are one of the highest-risk policy and implementation topics in the project. This post explains what is currently implemented in-repo, what is still external, and how launch controls treat both.
+The Patoshi label comes from a heuristic attribution of early Bitcoin activity. The genesis fix imports a supplied CSV of these address labels. For each matching snapshot address, it records the full snapshot amount as BIT at that same address. The original address's key authorizes owner operations. This applies to new genesis files and provides no retroactive redistribution on existing networks. BTC stays on the Bitcoin ledger.
 
-## What the Mechanism Is Trying to Do
+## Owner authorization and the balance floor
 
-The Patoshi policy direction in issue #11 is intended to:
+The v85 runtime design starts with v2 lock records in new genesis. Owners can authorize staking or request unlock by signing offline. A separate funded wallet submits the operation and pays the transaction fee, so a balance at the floor can still request unlock. Unlock requires at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v85. [Owner operations and RPC signatures](rpc-integration-playbook.md#patoshi-owner-operations)
 
-1. apply explicit constraints to identified Patoshi-linked balances
-2. encode guard behavior in runtime paths rather than informal promises
-3. keep enforcement and unlock behavior testable and reviewable
+At epoch transitions, the runtime can sweep liquid BIT from locked accounts only to the extent their total balance exceeds the genesis floor. It credits the liquid balance of the foundation account (`near`). Staking is a separate action, and validator rewards depend on eligibility and performance. [Patoshi floor policy and payout code](tokenomics-and-governance.md#patoshi-floor-policy)
 
-## What Is In-Repo Today
+## Launch approvals
 
-Repository work includes:
-
-1. Patoshi-aware tooling support in genesis and verification flows
-2. test coverage in `bitinfinity-tools` around Patoshi processing paths
-3. launch documentation and readiness tracking that treats Patoshi controls as explicit gates
-
-Current readiness scripts verify related code and launch artifacts, but they do not substitute for completed legal and governance signoff.
-
-## What Is Not Solved by Code Alone
-
-Several Patoshi topics are external blockers by definition:
-
-1. legal classification and jurisdictional risk treatment
-2. governance publication for treasury/foundation control
-3. validator/operator agreement around enforcement behavior
-
-These remain tracked as external launch blockers in `launch-readiness-gates.md`.
-
-## Why We Separate Technical and External Gates
-
-Conflating these domains causes false confidence. Technical CI success does not imply policy readiness.
-
-The launch model therefore separates:
-
-1. repository-verifiable controls
-2. external governance/legal/compliance controls
-
-This keeps the engineering status honest and reduces ambiguity in go/no-go decisions.
+Legal review, foundation governance, and validator coordination are tracked in the launch readiness and go/no-go records. Review evidence against the release candidate and the launch decision it covers. [Launch readiness gates](launch-readiness-gates.md) · [Mainnet go/no-go checklist](mainnet-go-no-go-checklist.md)
 
 ## Engineering Requirements for Patoshi-Sensitive Changes
 
@@ -71,7 +42,3 @@ Before launch signoff, review in this order:
 3. `tokenomics-and-governance.md`
 4. `launch-readiness-gates.md`
 5. `mainnet-go-no-go-checklist.md`
-
-## Closing
-
-Patoshi handling is not a marketing claim. It is a combined technical, legal, and governance control surface. The project treats it that way by design: test what can be tested in code, and track what cannot be solved in code as explicit blockers.

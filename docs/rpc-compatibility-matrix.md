@@ -66,6 +66,10 @@ Status legend:
 | `addnode`, `disconnectnode`, `onetry` | Intentional stub | Peer management delegated to node networking layer. |
 | `getblockfilter` | Intentional stub | Compact block filter support not provided in current architecture. |
 
+## Bitcoin Infinity extensions
+
+The v85 Patoshi design defines `getpatoshistatus`, `patoshiunlock`, and `patoshistake` for v2 locks created at genesis. See [Patoshi owner operations](rpc-integration-playbook.md#patoshi-owner-operations) for parameters and signing commands.
+
 ## Current caveats
 
 - Mempool methods are backed by pending tx cache semantics, not a native Bitcoin mempool.

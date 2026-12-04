@@ -26,20 +26,22 @@ use sha2::{Digest, Sha256};
 /// Bitcoin P2PKH address string (e.g., "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
 pub fn derive_bitcoin_address_from_pubkey(pubkey: &Secp256K1PublicKey) -> String {
     let pubkey_bytes: &[u8] = pubkey.as_ref();
+    let mut compressed = [0u8; 33];
+    compressed[0] = if pubkey_bytes[63] & 1 == 0 { 0x02 } else { 0x03 };
+    compressed[1..].copy_from_slice(&pubkey_bytes[..32]);
+    derive_p2pkh(&compressed)
+}
 
-    // Reconstruct the full uncompressed public key (0x04 prefix + 64 bytes)
+/// Derives P2PKH from the original 65-byte public key encoding used by early P2PK outputs.
+pub fn derive_bitcoin_uncompressed_p2pkh(pubkey: &Secp256K1PublicKey) -> String {
     let mut uncompressed = [0u8; 65];
     uncompressed[0] = 0x04;
-    uncompressed[1..65].copy_from_slice(pubkey_bytes);
+    uncompressed[1..].copy_from_slice(pubkey.as_ref());
+    derive_p2pkh(&uncompressed)
+}
 
-    // Compress to 33 bytes (0x02 or 0x03 prefix + 32 bytes X coordinate)
-    let prefix = if pubkey_bytes[63] & 1 == 0 { 0x02u8 } else { 0x03u8 };
-    let mut compressed = [0u8; 33];
-    compressed[0] = prefix;
-    compressed[1..33].copy_from_slice(&pubkey_bytes[0..32]);
-
-    // SHA256(compressed pubkey)
-    let sha256_result: [u8; 32] = Sha256::digest(&compressed).into();
+fn derive_p2pkh(public_key: &[u8]) -> String {
+    let sha256_result: [u8; 32] = Sha256::digest(public_key).into();
 
     // RIPEMD160(SHA256)
     let pubkey_hash: [u8; 20] = Ripemd160::digest(&sha256_result).into();
@@ -98,8 +100,15 @@ pub fn derive_bitcoin_p2wpkh_from_pubkey(pubkey: &Secp256K1PublicKey) -> String 
 /// Derives all possible Bitcoin address formats from a secp256k1 public key.
 ///
 /// Returns a list of (address_type, address) for matching against account IDs.
-/// Currently supports P2PKH and P2WPKH.
+/// Includes both P2PKH public key encodings, native P2WPKH and the historical Base58 alias.
 pub fn derive_all_bitcoin_addresses(pubkey: &Secp256K1PublicKey) -> Vec<String> {
+    let mut addresses = derive_legacy_bitcoin_addresses(pubkey);
+    addresses.push(derive_bitcoin_uncompressed_p2pkh(pubkey));
+    addresses
+}
+
+/// Address forms recognized before protocol version 85.
+pub fn derive_legacy_bitcoin_addresses(pubkey: &Secp256K1PublicKey) -> Vec<String> {
     let p2pkh = derive_bitcoin_address_from_pubkey(pubkey);
     let p2wpkh = derive_bitcoin_p2wpkh_from_pubkey(pubkey);
 
@@ -227,9 +236,10 @@ mod tests {
         let pubkey = Secp256K1PublicKey::try_from(&pubkey_bytes[..]).unwrap();
         let addresses = derive_all_bitcoin_addresses(&pubkey);
 
-        assert_eq!(addresses.len(), 3);
+        assert_eq!(addresses.len(), 4);
         assert!(addresses[0].starts_with('1')); // P2PKH
         assert!(addresses[1].starts_with("bc1q")); // P2WPKH
         assert_eq!(addresses[2], addresses[0].to_lowercase()); // Legacy alias
+        assert_eq!(addresses[3], "1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm");
     }
 }

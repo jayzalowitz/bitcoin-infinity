@@ -328,6 +328,8 @@ pub enum ProtocolFeature {
     IncreaseMaxCongestionMissedChunks,
 
     Wasmtime,
+    /// Require original-owner authorization for Patoshi operations.
+    PatoshiOwnerAuthorization,
     #[deprecated]
     _DeprecatedSaturatingFloatToInt,
     #[deprecated]
@@ -473,6 +475,7 @@ impl ProtocolFeature {
             | ProtocolFeature::InstantPromiseYield
             | ProtocolFeature::YieldResumeImprovements => 83,
             ProtocolFeature::Wasmtime => 84,
+            ProtocolFeature::PatoshiOwnerAuthorization => 85,
 
             // Nightly features:
             ProtocolFeature::FixContractLoadingCost => 129,
@@ -504,8 +507,8 @@ pub const PROD_GENESIS_PROTOCOL_VERSION: ProtocolVersion = 29;
 /// Minimum supported protocol version for the current binary
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: ProtocolVersion = 80;
 
-/// Current protocol version used on the mainnet with all stable features.
-const STABLE_PROTOCOL_VERSION: ProtocolVersion = 84;
+/// Current protocol version with all stable features.
+const STABLE_PROTOCOL_VERSION: ProtocolVersion = 85;
 
 // On nightly, pick big enough version to support all features.
 const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 149;

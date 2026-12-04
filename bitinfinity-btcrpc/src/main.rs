@@ -37,6 +37,7 @@ mod amounts;
 mod keystore;
 mod near_client;
 mod near_tx_builder;
+mod patoshi;
 mod tx_translator;
 mod utxo_synth;
 
@@ -67,6 +68,15 @@ struct Cli {
     /// Optional chain ID override if backend discovery fails
     #[arg(long)]
     chain_id: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum CliCommand {
+    /// Sign an original Bitcoin owner's Patoshi authorization offline
+    SignPatoshi(patoshi::SignCommand),
 }
 
 // ============================================================================
@@ -1225,8 +1235,9 @@ async fn rpc_handler(
         "addquantumkey" => handle_addquantumkey(&state, &request).await,
         "removequantumkey" => handle_removequantumkey(&state, &request).await,
         "listquantumkeys" => handle_listquantumkeys(&state, &request).await,
-        // Patoshi unlock challenge (issue #10)
-        "patoshiunlock" => handle_patoshiunlock(&state, &request).await,
+        "getpatoshistatus" => handle_getpatoshistatus(&state, &request).await,
+        "patoshiunlock" => handle_patoshi_authorization(&state, &request, false).await,
+        "patoshistake" => handle_patoshi_authorization(&state, &request, true).await,
         _ => err_response(
             &request.id,
             -32601,
@@ -9378,6 +9389,7 @@ async fn handle_queryatblock(state: &RpcState, request: &JsonRpcRequest) -> Json
 }
 
 /// Helper: get sender's key entry and secret key from keystore
+#[allow(clippy::result_large_err)]
 async fn get_sender_key(
     state: &RpcState,
     addr: &str,
@@ -9408,6 +9420,7 @@ async fn get_sender_key(
 }
 
 /// Helper: get latest block hash and next nonce
+#[allow(clippy::result_large_err)]
 async fn get_block_and_nonce(
     state: &RpcState,
     addr: &str,
@@ -11508,257 +11521,168 @@ async fn handle_listquantumkeys(state: &RpcState, request: &JsonRpcRequest) -> J
 // Patoshi unlock handler (issue #10)
 // ============================================================================
 
-const PATOSHI_UNLOCK_DELAY_EPOCHS: u64 = 14;
-const PATOSHI_UNLOCK_RECEIVER: &str = "near";
-const PATOSHI_RECORD_DATA_KEY: &[u8] = b"bitinfinity:patoshi:v1";
-
-#[derive(Debug, Clone, Copy)]
-struct PatoshiLockState {
-    is_locked: bool,
-    unlock_epoch: Option<u64>,
-}
-
-fn parse_patoshi_record_bytes(bytes: &[u8]) -> Result<PatoshiLockState, String> {
-    // Borsh layout for nearcore/runtime/runtime/src/bitcoin_tx.rs::PatoshiRecord:
-    // genesis_balance: u128 (16 bytes LE)
-    // is_locked: bool (1 byte, 0/1)
-    // unlock_epoch: Option<u64> (1 byte tag + optional 8 byte LE payload)
-    if bytes.len() < 18 {
-        return Err(format!(
-            "invalid Patoshi record length {}; expected at least 18 bytes",
-            bytes.len()
-        ));
-    }
-    let is_locked = match bytes[16] {
-        0 => false,
-        1 => true,
-        value => return Err(format!("invalid is_locked discriminator byte: {}", value)),
-    };
-    let unlock_epoch = match bytes[17] {
-        0 => None,
-        1 => {
-            if bytes.len() < 26 {
-                return Err(format!(
-                    "invalid Patoshi record length {} for unlock_epoch=Some",
-                    bytes.len()
-                ));
-            }
-            let mut epoch_bytes = [0u8; 8];
-            epoch_bytes.copy_from_slice(&bytes[18..26]);
-            Some(u64::from_le_bytes(epoch_bytes))
-        }
-        value => return Err(format!("invalid unlock_epoch option tag byte: {}", value)),
-    };
-
-    Ok(PatoshiLockState {
-        is_locked,
-        unlock_epoch,
-    })
-}
-
 async fn fetch_patoshi_lock_state(
     state: &RpcState,
     address: &str,
-) -> Result<Option<PatoshiLockState>, String> {
-    let key_b64 = base64_encode(PATOSHI_RECORD_DATA_KEY);
-    let state_view = state.near_client.view_state(address, &key_b64).await?;
-    let Some(values) = state_view.get("values").and_then(|v| v.as_array()) else {
-        return Ok(None);
-    };
-
-    for entry in values {
-        let Some(entry_key) = entry.get("key").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if entry_key != key_b64 {
-            continue;
-        }
-        let Some(value_b64) = entry.get("value").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let bytes = base64_decode(value_b64)
-            .map_err(|e| format!("failed to decode Patoshi record value: {}", e))?;
-        return parse_patoshi_record_bytes(&bytes).map(Some);
-    }
-
-    Ok(None)
+) -> Result<patoshi::Lock, String> {
+    let key = base64_encode(patoshi::RECORD_KEY);
+    let response = state.near_client.view_state(address, &key).await?;
+    let record = response
+        .get("values")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|entries| {
+            entries.iter().find(|entry| {
+                entry.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str())
+            })
+        })
+        .and_then(|entry| entry.get("value").and_then(serde_json::Value::as_str))
+        .ok_or("No original-owner Patoshi record exists for this address")?;
+    patoshi::Lock::decode(&base64_decode(record)?)
 }
 
-/// Submit the Patoshi unlock challenge for an account.
-///
-/// The challenge proves a Patoshi key holder is alive and consents to unlock.
-/// After a 14-epoch timelock (~7 days), the Patoshi balance floor guard is lifted by runtime.
-///
-/// Params: [address, signature_base64]
-/// - signature_base64: Bitcoin message signature over:
-///   "bitcoin-infinity-unlock:<genesis_block_hash>"
-async fn handle_patoshiunlock(state: &RpcState, request: &JsonRpcRequest) -> JsonRpcResponse {
-    let address = match get_str_param(&request.params, 0) {
-        Some(a) => a.to_string(),
-        None => {
+async fn handle_getpatoshistatus(state: &RpcState, request: &JsonRpcRequest) -> JsonRpcResponse {
+    let Some(address) = get_str_param(&request.params, 0) else {
+        return err_response(
+            &request.id,
+            -32602,
+            "Expected an original Bitcoin address".into(),
+        );
+    };
+    if let Err(error) = patoshi::owner_address(address) {
+        return err_response(&request.id, -5, error);
+    }
+    match fetch_patoshi_lock_state(state, address).await {
+        Ok(lock) => ok_response(
+            &request.id,
+            json!({
+                "address": address,
+                "genesis_floor_yoctobit": lock.floor.to_string(),
+                "domain_hex": hex::encode(lock.domain),
+                "next_nonce": lock.nonce,
+                "unlock_at_ns": lock.unlock_at_ns.map(|timestamp| timestamp.to_string()),
+            }),
+        ),
+        Err(error) => err_response(&request.id, -5, error),
+    }
+}
+
+async fn handle_patoshi_authorization(
+    state: &RpcState,
+    request: &JsonRpcRequest,
+    stake: bool,
+) -> JsonRpcResponse {
+    let params = &request.params;
+    let Some((address, payer, nonce)) = get_str_param(params, 0)
+        .zip(get_str_param(params, 1))
+        .zip(params.get(2).and_then(serde_json::Value::as_u64))
+        .map(|((address, payer), nonce)| (address, payer, nonce))
+    else {
+        return err_response(
+            &request.id,
+            -32602,
+            "Expected address, fee-payer address, and nonce".into(),
+        );
+    };
+    let owner = match patoshi::owner_address(address) {
+        Ok(owner) => owner,
+        Err(error) => return err_response(&request.id, -5, error),
+    };
+    if payer == address || AccountIdRef::new(payer).is_err() {
+        return err_response(
+            &request.id,
+            -5,
+            "Expected a separate funded fee-payer address".into(),
+        );
+    }
+    let (operation, proof_index) = if stake {
+        let Some((amount, validator)) = get_str_param(params, 3)
+            .and_then(|amount| amount.parse::<u128>().ok())
+            .zip(get_str_param(params, 4))
+        else {
             return err_response(
                 &request.id,
                 -32602,
-                "params: [address, signature_base64]".to_string(),
-            )
-        }
-    };
-    let signature_b64 = match get_str_param(&request.params, 1) {
-        Some(s) => s.to_string(),
-        None => {
-            return err_response(
-                &request.id,
-                -32602,
-                "params: [address, signature_base64]".to_string(),
-            )
-        }
-    };
-
-    // Validate the signature is decodeable base64 with correct length (65 bytes for compact sig)
-    use base64::Engine;
-    let sig_bytes = match base64::engine::general_purpose::STANDARD.decode(&signature_b64) {
-        Ok(b) => b,
-        Err(_) => {
-            return err_response(
-                &request.id,
-                -5,
-                "signature_base64 must be valid base64".to_string(),
-            )
-        }
-    };
-    if sig_bytes.len() != 65 {
-        return err_response(
-            &request.id,
-            -5,
-            format!(
-                "Invalid signature length: expected 65 bytes, got {}",
-                sig_bytes.len()
-            ),
-        );
-    }
-
-    // Fetch the genesis block hash to construct the challenge message.
-    let genesis_block_hash = match state.near_client.block_by_height(0).await {
-        Ok(block) => match block
-            .get("header")
-            .and_then(|h| h.get("hash"))
-            .and_then(|v| v.as_str())
-        {
-            Some(hash) => hash.to_string(),
-            None => {
-                return err_response(
-                    &request.id,
-                    -32000,
-                    "Failed to extract genesis block hash from node response".to_string(),
-                )
-            }
-        },
-        Err(e) => {
-            return err_response(
-                &request.id,
-                -32000,
-                format!("Failed to query genesis block hash: {}", e),
-            )
-        }
-    };
-    let challenge_message = format!("bitcoin-infinity-unlock:{}", genesis_block_hash);
-
-    if !verify_bitcoin_message_signature(
-        &address,
-        &signature_b64,
-        &challenge_message,
-        state.bech32_hrp(),
-    ) {
-        return err_response(
-            &request.id,
-            -5,
-            "Signature does not match address/challenge message".to_string(),
-        );
-    }
-
-    let patoshi_lock_state = match fetch_patoshi_lock_state(state, &address).await {
-        Ok(Some(lock_state)) => lock_state,
-        Ok(None) => {
-            return err_response(
-                &request.id,
-                -5,
-                format!("Address {} is not a Patoshi-registered account", address),
-            )
-        }
-        Err(e) => {
-            return err_response(
-                &request.id,
-                -32000,
-                format!("Failed to read Patoshi lock state: {}", e),
-            )
-        }
-    };
-    if !patoshi_lock_state.is_locked {
-        return err_response(
-            &request.id,
-            -5,
-            format!("Patoshi account {} is already unlocked", address),
-        );
-    }
-    if let Some(unlock_epoch) = patoshi_lock_state.unlock_epoch {
-        return err_response(
-            &request.id,
-            -5,
-            format!(
-                "Patoshi unlock already scheduled for {} at epoch {}",
-                address, unlock_epoch
-            ),
-        );
-    }
-
-    let (key_entry, secret_key, near_pubkey_str) = match get_sender_key(state, &address).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let (block_hash, nonce) =
-        match get_block_and_nonce(state, &address, &near_pubkey_str, &request.id).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
+                "Expected decimal yoctoBIT stake and validator key".into(),
+            );
         };
-    let pk_uncompressed = match key_entry.public_key_uncompressed_bytes() {
-        Ok(b) => b,
-        Err(e) => return err_response(&request.id, -32000, format!("Key error: {}", e)),
-    };
-
-    // Canonical unlock trigger: single zero-value transfer to the foundation account.
-    let mut builder = NearTxBuilder::new(
-        address.clone(),
-        pk_uncompressed,
-        nonce,
-        PATOSHI_UNLOCK_RECEIVER.to_string(),
-        block_hash,
-    );
-    builder.add_action(NearAction::transfer(0));
-    let signed_tx = match builder.sign_and_encode(&secret_key) {
-        Ok(tx) => tx,
-        Err(e) => return err_response(&request.id, -32000, format!("Sign failed: {}", e)),
-    };
-
-    match state.near_client.send_tx_async(&signed_tx).await {
-        Ok(near_tx_hash) => {
-            state.record_nonce(&address, nonce).await;
-            ok_response(
-                &request.id,
-                json!({
-                    "address": address,
-                    "challenge_message": challenge_message,
-                    "signature_valid": true,
-                    "near_tx_hash": near_tx_hash,
-                    "unlock_trigger_receiver": PATOSHI_UNLOCK_RECEIVER,
-                    "unlock_trigger_action": "transfer",
-                    "unlock_trigger_amount_yoctobit": "0",
-                    "timelock_epochs": PATOSHI_UNLOCK_DELAY_EPOCHS,
-                    "timelock_days_approx": 7,
-                    "status": "unlock_tx_submitted"
-                }),
-            )
+        match patoshi::Operation::stake(amount, validator) {
+            Ok(operation) => (operation, 5),
+            Err(error) => return err_response(&request.id, -32602, error),
         }
-        Err(e) => err_response(&request.id, -25, format!("Unlock TX submit failed: {}", e)),
+    } else {
+        (patoshi::Operation::Unlock, 3)
+    };
+    let Some(proof) = get_str_param(params, proof_index) else {
+        return err_response(
+            &request.id,
+            -32602,
+            "Expected the base64 owner signature".into(),
+        );
+    };
+    if let Some(response) = ensure_wallet_loaded(state, request).await {
+        return response;
+    }
+    if !state.is_wallet_unlocked().await {
+        return err_response(&request.id, -13, "Unlock the fee-payer wallet first".into());
+    }
+    let lock = match fetch_patoshi_lock_state(state, address).await {
+        Ok(lock) => lock,
+        Err(error) => return err_response(&request.id, -5, error),
+    };
+    if nonce != lock.nonce {
+        return err_response(
+            &request.id,
+            -32602,
+            format!("Expected owner nonce {}", lock.nonce),
+        );
+    }
+    if !stake && lock.unlock_at_ns.is_some() {
+        return err_response(&request.id, -5, "Unlock already scheduled".into());
+    }
+    let args = match patoshi::authorization_args(&owner, &lock.domain, nonce, &operation, proof) {
+        Ok(args) => args,
+        Err(error) => return err_response(&request.id, -5, error),
+    };
+
+    let (entry, secret, public_key) = match get_sender_key(state, payer).await {
+        Ok(key) => key,
+        Err(mut response) => {
+            response.id = request.id.clone();
+            return response;
+        }
+    };
+    let (hash, payer_nonce) =
+        match get_block_and_nonce(state, payer, &public_key, &request.id).await {
+            Ok(result) => result,
+            Err(response) => return response,
+        };
+    let public = match entry.public_key_uncompressed_bytes() {
+        Ok(public) => public,
+        Err(error) => return err_response(&request.id, -32000, format!("Key error: {error}")),
+    };
+    let mut builder = NearTxBuilder::new(
+        payer.to_string(),
+        public,
+        payer_nonce,
+        address.to_string(),
+        hash,
+    );
+    builder.add_action(NearAction::function_call(
+        patoshi::METHOD,
+        &args,
+        patoshi::GAS,
+        0,
+    ));
+    let transaction = match builder.sign_and_encode(&secret) {
+        Ok(transaction) => transaction,
+        Err(error) => return err_response(&request.id, -32000, format!("Signing failed: {error}")),
+    };
+    match state.near_client.send_tx(&transaction, "FINAL").await {
+        Ok(outcome) => {
+            state.record_nonce(payer, payer_nonce).await;
+            ok_response(&request.id, outcome)
+        }
+        Err(error) => err_response(&request.id, -25, error),
     }
 }
 
@@ -11799,6 +11723,16 @@ async fn main() {
     env_logger::init();
 
     let cli = Cli::parse();
+    if let Some(CliCommand::SignPatoshi(command)) = cli.command {
+        match command.run() {
+            Ok(signature) => println!("{signature}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let near_rpc_url = cli
         .near_rpc_url
         .or_else(|| std::env::var("NEAR_RPC_URL").ok())
@@ -11899,7 +11833,7 @@ async fn main() {
     println!("              closenearaccount, getvalidatorinfo, listaccountkeys, sendneartx,");
     println!("              createnearaccount, fundgaskey, withdrawgaskey");
     println!("  Quantum:    addquantumkey, removequantumkey, listquantumkeys (issue #2)");
-    println!("  Patoshi:    patoshiunlock (issue #10)");
+    println!("  Patoshi:    getpatoshistatus, patoshiunlock, patoshistake");
     println!("  NEAR RPC:   getchunk, getreceipt, getchangesinblock, getchanges,");
     println!("              gettxreceipts, getprotocolconfig, getgenesisconfig, getnodehealth,");
     println!("              getlightclientproof, getlightclientblock, getvalidatorsordered,");
@@ -11959,8 +11893,8 @@ mod tests {
         handle_removequantumkey, handle_sendmany, handle_sendneartx, handle_sendtoaddress,
         handle_setlabel, handle_stake, handle_unloadwallet, handle_utxoupdatepsbt,
         handle_walletcreatefundedpsbt, handle_walletpassphrasechange, handle_walletprocesspsbt,
-        handle_withdrawgaskey, parse_patoshi_record_bytes, verify_bitcoin_message_signature,
-        write_compact_size, JsonRpcRequest, RpcState, TxCacheEntry,
+        handle_withdrawgaskey, verify_bitcoin_message_signature, write_compact_size,
+        JsonRpcRequest, RpcState, TxCacheEntry,
     };
     use base64::Engine;
     use secp256k1::{Message, Secp256k1, SecretKey};
@@ -12441,38 +12375,6 @@ mod tests {
                 "withdrawgaskey should reject sub-satoshi decimal precision"
             );
         });
-    }
-
-    #[test]
-    fn test_parse_patoshi_record_bytes_locked_without_unlock_epoch() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&123u128.to_le_bytes()); // genesis_balance
-        bytes.push(1); // is_locked=true
-        bytes.push(0); // unlock_epoch=None
-
-        let record = parse_patoshi_record_bytes(&bytes).expect("record should parse");
-        assert!(record.is_locked);
-        assert_eq!(record.unlock_epoch, None);
-    }
-
-    #[test]
-    fn test_parse_patoshi_record_bytes_locked_with_unlock_epoch() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&456u128.to_le_bytes()); // genesis_balance
-        bytes.push(1); // is_locked=true
-        bytes.push(1); // unlock_epoch=Some
-        bytes.extend_from_slice(&42u64.to_le_bytes());
-
-        let record = parse_patoshi_record_bytes(&bytes).expect("record should parse");
-        assert!(record.is_locked);
-        assert_eq!(record.unlock_epoch, Some(42));
-    }
-
-    #[test]
-    fn test_parse_patoshi_record_bytes_rejects_short_payload() {
-        let bytes = vec![0u8; 5];
-        let err = parse_patoshi_record_bytes(&bytes).expect_err("short payload must fail");
-        assert!(err.contains("invalid Patoshi record length"));
     }
 
     #[test]

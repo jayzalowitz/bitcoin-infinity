@@ -188,6 +188,254 @@ fn setup_runtime_for_shard(
 }
 
 #[test]
+fn test_apply_patoshi_sponsored_stake_and_unlock_at_floor() {
+    use crate::bitcoin_tx::{
+        PATOSHI_AUTH_GAS, PATOSHI_AUTH_METHOD, PATOSHI_OWNER_RECORD_DATA_KEY,
+        PATOSHI_UNLOCK_DELAY_NS, PatoshiOwnerRecord, foundation_account_id,
+    };
+    use near_crypto::{SecretKey, Signature};
+    use near_store::{get, set};
+
+    let sponsor = alice_account();
+    let owner_secret = SecretKey::from_seed(KeyType::SECP256K1, "Patoshi test owner");
+    let PublicKey::SECP256K1(owner_key) = owner_secret.public_key() else { unreachable!() };
+    let owner: AccountId =
+        near_crypto::bitcoin_utils::derive_bitcoin_uncompressed_p2pkh(&owner_key).parse().unwrap();
+    let owner_signer =
+        InMemorySigner::from_seed(owner.clone(), KeyType::SECP256K1, "Patoshi test owner");
+    let second_owner_key = PublicKey::from_seed(KeyType::SECP256K1, "Patoshi surplus test owner");
+    let PublicKey::SECP256K1(second_owner_key) = second_owner_key else { unreachable!() };
+    let second_owner: AccountId =
+        near_crypto::bitcoin_utils::derive_bitcoin_address_from_pubkey(&second_owner_key)
+            .parse()
+            .unwrap();
+    let second_owner_signer = InMemorySigner::from_seed(
+        second_owner.clone(),
+        KeyType::SECP256K1,
+        "Patoshi surplus test owner",
+    );
+    let sponsor_signer = Arc::new(InMemorySigner::test_signer(&sponsor));
+    let floor = Balance::from_near(100);
+    let shard = ShardUId::single_shard();
+    let domain = [31; 32];
+
+    let (runtime, tries, root, mut apply_state, _, epoch_info) = setup_runtime_with_keys(
+        vec![
+            (sponsor.clone(), vec![sponsor_signer.clone()]),
+            (owner.clone(), vec![]),
+            (second_owner.clone(), vec![]),
+            (foundation_account_id(), vec![]),
+        ],
+        floor,
+        Balance::ZERO,
+        Gas::from_teragas(1000),
+    );
+    apply_state.current_protocol_version =
+        ProtocolFeature::PatoshiOwnerAuthorization.protocol_version();
+    let record_key = TrieKey::ContractData {
+        account_id: owner.clone(),
+        key: PATOSHI_OWNER_RECORD_DATA_KEY.to_vec(),
+    };
+    let mut initial_state = tries.new_trie_update(shard, root);
+    let second_record_key = TrieKey::ContractData {
+        account_id: second_owner.clone(),
+        key: PATOSHI_OWNER_RECORD_DATA_KEY.to_vec(),
+    };
+    let genesis_record =
+        PatoshiOwnerRecord { genesis_balance: floor, domain, unlock_at_ns: 0, next_nonce: 0 };
+    set(&mut initial_state, record_key.clone(), &genesis_record);
+    set(&mut initial_state, second_record_key.clone(), &genesis_record);
+    let mut second_account = get_account(&initial_state, &second_owner).unwrap().unwrap();
+    second_account.set_amount(floor.checked_add(Balance::from_near(1)).unwrap());
+    set_account(&mut initial_state, second_owner.clone(), &second_account);
+    initial_state.commit(StateChangeCause::InitialState);
+    let mut store_update = tries.store_update();
+    let root =
+        tries.apply_all(&initial_state.finalize().unwrap().trie_changes, shard, &mut store_update);
+    store_update.commit();
+
+    let apply = |root, state: &ApplyState, txs: Vec<SignedTransaction>, receipts: &[Receipt]| {
+        let tx_valid = vec![true; txs.len()];
+        runtime
+            .apply(
+                tries.get_trie_for_shard(shard, root),
+                &None,
+                state,
+                receipts,
+                SignedValidPeriodTransactions::new(txs, tx_valid),
+                &epoch_info,
+                Default::default(),
+            )
+            .unwrap()
+    };
+    let make_proof =
+        |nonce: u64, operation: &[u8], digest_domain: &[u8; 32], secret: &SecretKey| {
+            // Encode the adapter wire independently of the runtime's Borsh proof structs.
+            let mut message = b"bitinfinity:patoshi:authorize:v1\0".to_vec();
+            message.extend_from_slice(digest_domain);
+            message.extend_from_slice(&borsh::to_vec(owner.as_str()).unwrap());
+            message.extend_from_slice(&nonce.to_le_bytes());
+            message.extend_from_slice(operation);
+            let Signature::SECP256K1(signature) = secret.sign(hash(&message).as_ref()) else {
+                unreachable!()
+            };
+            let signature: [u8; 65] = signature.into();
+            let mut args = nonce.to_le_bytes().to_vec();
+            args.extend_from_slice(operation);
+            args.extend_from_slice(&signature);
+            Action::FunctionCall(Box::new(FunctionCallAction {
+                method_name: PATOSHI_AUTH_METHOD.to_owned(),
+                args,
+                gas: PATOSHI_AUTH_GAS,
+                deposit: Balance::ZERO,
+            }))
+        };
+    let sponsor_tx = |nonce, action| {
+        SignedTransaction::from_actions(
+            nonce,
+            sponsor.clone(),
+            owner.clone(),
+            &sponsor_signer,
+            vec![action],
+            CryptoHash::default(),
+        )
+    };
+
+    let stake = Balance::from_near(40);
+    let validator_key = PublicKey::from_seed(KeyType::ED25519, "Patoshi test validator");
+    let PublicKey::ED25519(raw_validator_key) = &validator_key else { unreachable!() };
+    let mut stake_operation = vec![1];
+    stake_operation.extend_from_slice(&stake.as_yoctonear().to_le_bytes());
+    stake_operation.extend_from_slice(&raw_validator_key.0);
+    let stake_proof = make_proof(0, &stake_operation, &domain, &owner_secret);
+    let wrong_secret = SecretKey::from_seed(KeyType::SECP256K1, "unrelated Patoshi test signer");
+    let wrong_signer = make_proof(0, &[0], &domain, &wrong_secret);
+    let wrong_domain = make_proof(0, &[0], &[32; 32], &owner_secret);
+
+    let ordinary_zero_transfer = SignedTransaction::send_money(
+        1,
+        owner.clone(),
+        foundation_account_id(),
+        &owner_signer,
+        Balance::ZERO,
+        CryptoHash::default(),
+    );
+    let zero_transfer_from_surplus = SignedTransaction::send_money(
+        1,
+        second_owner,
+        foundation_account_id(),
+        &second_owner_signer,
+        Balance::ZERO,
+        CryptoHash::default(),
+    );
+    let sponsor_txs = [
+        sponsor_tx(1, wrong_signer),
+        sponsor_tx(2, wrong_domain),
+        sponsor_tx(3, stake_proof.clone()),
+        sponsor_tx(4, stake_proof),
+    ];
+    let total_sponsor_cost = sponsor_txs.iter().fold(Balance::ZERO, |sum, tx| {
+        let cost = tx_cost(&apply_state.config, &tx.transaction, apply_state.gas_price).unwrap();
+        sum.checked_add(cost.total_cost).unwrap()
+    });
+    let sent = apply(
+        root,
+        &apply_state,
+        [vec![ordinary_zero_transfer, zero_transfer_from_surplus], sponsor_txs.to_vec()].concat(),
+        &[],
+    );
+    assert_matches!(sent.outcomes[0].outcome.status, ExecutionStatus::Failure(_));
+    for outcome in &sent.outcomes[1..] {
+        assert_matches!(outcome.outcome.status, ExecutionStatus::SuccessReceiptId(_));
+    }
+    assert_eq!(sent.outgoing_receipts.len(), 5);
+    let root = commit_apply_result(&sent, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    assert_eq!(
+        get_account(&state, &sponsor).unwrap().unwrap().amount(),
+        floor.checked_sub(total_sponsor_cost).unwrap()
+    );
+    assert!(get_access_key(&state, &owner, &owner_signer.public_key()).unwrap().is_none());
+    assert_eq!(get::<PatoshiOwnerRecord>(&state, &record_key).unwrap().unwrap().unlock_at_ns, 0);
+
+    apply_state.block_timestamp += 1;
+    let mut receipts = sent.outgoing_receipts;
+    let unauthorized_key = InMemorySigner::test_signer(&owner).public_key();
+    receipts.push(create_receipt_with_actions(
+        owner.clone(),
+        Arc::new(InMemorySigner::test_signer(&owner)),
+        vec![Action::AddKey(Box::new(AddKeyAction {
+            public_key: unauthorized_key.clone(),
+            access_key: AccessKey::full_access(),
+        }))],
+    ));
+    let staked = apply(root, &apply_state, vec![], &receipts);
+    assert_matches!(staked.outcomes[0].outcome.status, ExecutionStatus::SuccessValue(_));
+    assert_matches!(staked.outcomes[1].outcome.status, ExecutionStatus::Failure(_));
+    assert_matches!(staked.outcomes[2].outcome.status, ExecutionStatus::Failure(_));
+    assert_matches!(staked.outcomes[3].outcome.status, ExecutionStatus::SuccessValue(_));
+    assert_matches!(staked.outcomes[4].outcome.status, ExecutionStatus::Failure(_));
+    assert_matches!(staked.outcomes[5].outcome.status, ExecutionStatus::Failure(_));
+    for outcome in &staked.outcomes[1..5] {
+        assert!(outcome.outcome.gas_burnt > PATOSHI_AUTH_GAS);
+    }
+    assert!(staked.outgoing_receipts.is_empty(), "the fixed proof gas must be fully consumed");
+    assert_eq!(staked.validator_proposals.len(), 1);
+    assert_eq!(staked.validator_proposals[0].account_id(), &owner);
+    assert_eq!(staked.validator_proposals[0].stake(), stake);
+    let root = commit_apply_result(&staked, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    assert!(get_access_key(&state, &owner, &unauthorized_key).unwrap().is_none());
+    let second_record = get::<PatoshiOwnerRecord>(&state, &second_record_key).unwrap().unwrap();
+    assert_eq!(second_record.unlock_at_ns, 0);
+    assert_eq!(second_record.next_nonce, 0);
+    let account = get_account(&state, &owner).unwrap().unwrap();
+    assert_eq!(account.locked(), stake);
+    assert_eq!(account.amount().checked_add(account.locked()), Some(floor));
+    assert_eq!(get::<PatoshiOwnerRecord>(&state, &record_key).unwrap().unwrap().next_nonce, 1);
+
+    let unlock = sponsor_tx(5, make_proof(1, &[0], &domain, &owner_secret));
+    let sent = apply(root, &apply_state, vec![unlock], &[]);
+    assert_matches!(sent.outcomes[0].outcome.status, ExecutionStatus::SuccessReceiptId(_));
+    let root = commit_apply_result(&sent, &mut apply_state, &tries, shard);
+
+    // The receipt executes later than the sponsor transaction; its block timestamp starts the wait.
+    apply_state.block_timestamp += 100;
+    let scheduled = apply(root, &apply_state, vec![], &sent.outgoing_receipts);
+    assert_matches!(scheduled.outcomes[0].outcome.status, ExecutionStatus::SuccessValue(_));
+    let deadline = apply_state.block_timestamp + PATOSHI_UNLOCK_DELAY_NS;
+    let root = commit_apply_result(&scheduled, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    let record = get::<PatoshiOwnerRecord>(&state, &record_key).unwrap().unwrap();
+    assert_eq!(record.unlock_at_ns, deadline);
+    assert_eq!(record.next_nonce, 2);
+    assert_eq!(get_account(&state, &owner).unwrap().unwrap().amount(), account.amount());
+
+    let spend = SignedTransaction::send_money(
+        1,
+        owner.clone(),
+        sponsor,
+        &owner_signer,
+        Balance::from_near(1),
+        CryptoHash::default(),
+    );
+    apply_state.epoch_height = 1000;
+    apply_state.block_timestamp = deadline - 1;
+    let early = apply(root, &apply_state, vec![spend.clone()], &[]);
+    assert_matches!(early.outcomes[0].outcome.status, ExecutionStatus::Failure(_));
+    let root = commit_apply_result(&early, &mut apply_state, &tries, shard);
+
+    apply_state.block_timestamp = deadline;
+    let released = apply(root, &apply_state, vec![spend], &[]);
+    assert_matches!(released.outcomes[0].outcome.status, ExecutionStatus::SuccessReceiptId(_));
+    let root = commit_apply_result(&released, &mut apply_state, &tries, shard);
+    let state = tries.new_trie_update(shard, root);
+    let account = get_account(&state, &owner).unwrap().unwrap();
+    assert!(account.amount().checked_add(account.locked()).unwrap() < floor);
+    assert!(get_access_key(&state, &owner, &owner_signer.public_key()).unwrap().is_some());
+}
+
+#[test]
 fn test_apply_no_op() {
     let (runtime, tries, root, apply_state, _, epoch_info_provider) = setup_runtime(
         vec![alice_account()],

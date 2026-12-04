@@ -38,7 +38,7 @@ Bitcoin Infinity consists of three principal layers:
    - Bitcoin-like JSON-RPC compatibility surface.
 3. Genesis and launch tooling layer
    - UTXO-derived genesis generation.
-   - Patoshi-aware account tagging and controls.
+   - Optional CSV import of heuristically attributed Patoshi addresses for genesis account tagging.
    - Readiness, checklist, evidence, and rehearsal orchestration.
 
 For component map details, see `architecture-overview.md`.
@@ -78,19 +78,17 @@ Launch scripts expose these checks in reproducible form:
 
 ## 5. Patoshi and Foundation Controls
 
-Bitcoin Infinity includes tooling and runtime pathways intended to support Patoshi-related policy controls and accountability. Current launch readiness includes:
+The Patoshi genesis fix uses the supplied CSV as a set of heuristic labels. Each matching snapshot address keeps its own BIT allocation and authorization identity in newly generated genesis state. Existing-network allocations are outside the scope of genesis generation.
 
-- Patoshi-aware data handling in genesis tooling.
-- Dedicated verification suites in `bitinfinity-tools`.
-- Launch-check integrations that ensure related code paths remain testable and observable.
+The v85 runtime design uses v2 locks from new genesis. It protects each tagged account's genesis floor while locked. The owner signs stake and unlock authorizations, and a separate funded wallet submits them and pays the fees. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v85. At epoch transitions, the sweep credits the foundation account's liquid balance from liquid funds above the floor, subject to the account's available liquid balance. Validator rewards follow the runtime's ordinary validator reward rules. See [Patoshi floor policy](tokenomics-and-governance.md#patoshi-floor-policy).
 
-Full policy/legal signoff for Patoshi governance remains an external launch dependency and is tracked in `launch-readiness-gates.md`.
+Launch readiness and external approvals are tracked in [launch readiness gates](launch-readiness-gates.md).
 
 ## 6. Economics and Units
 
 ### 6.1 Supply
 
-- Hard cap model: 21,000,000 coin equivalent.
+- Hard cap model of 21,000,000 BIT.
 - Genesis allocation derived from Bitcoin UTXO snapshot state.
 - Remaining emission distributed through staking schedule controls.
 

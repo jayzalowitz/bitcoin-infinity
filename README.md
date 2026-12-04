@@ -4,11 +4,11 @@
 
 Your existing Bitcoin private key is your Bitcoin Infinity private key. No migration. No claiming. No new wallet software required.
 
-**[Documentation Site](https://jayzalowitz.github.io/near-bit/)** · [Quick Start](QUICKSTART.md) · [Architecture](docs/architecture-overview.md)
+**[Documentation Site](https://jayzalowitz.github.io/bitcoin-infinity/)** · [Quick Start](QUICKSTART.md) · [Architecture](docs/architecture-overview.md)
 
 ```
 Bitcoin address:  1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa
-Bitcoin Infinity: same address, same key, now with smart contracts
+Bitcoin Infinity: same address and key, separate BIT balance
 ```
 
 ## What's different
@@ -18,18 +18,18 @@ Bitcoin Infinity: same address, same key, now with smart contracts
 | Addresses | Bitcoin (P2PKH, P2WPKH, P2TR) | Same |
 | Keys | secp256k1 | Same |
 | Supply | 21,000,000 BTC | 21,000,000 BIT |
-| Smallest unit | 1 satoshi | 1 finney (10⁻⁸ satoshi) |
+| Smallest unit | 1 satoshi (10⁻⁸ BTC) | 1 yoctoBIT (10⁻²⁴ BIT) |
 | Consensus | Proof of Work | Proof of Stake (NEAR BFT) |
 | Finality | ~60 min | ~1 second |
 | Throughput | ~7 TPS | ~858 avg / ~1,036 peak TPS observed (single-shard 60s pilot at 1k target; scales with shards) |
 | Smart contracts | No | Yes (NEAR VM, Rust/JS) |
-| Satoshi's coins | Spendable | Staking-only, floor-enforced |
+| Addresses tagged by the Patoshi heuristic | Bitcoin spending rules | Imported BIT allocations use the original addresses and have a balance floor while locked |
 
 ## Repository structure
 
 ```
 bitinfinity-btcrpc/     Bitcoin Core-compatible JSON-RPC proxy (204 methods)
-bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi detector
+bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi address CSV importer
 bitinfinity-neard/      Custom nearcore binary with Bitcoin Infinity genesis
 near-account-id/        Forked near-account-id: accepts Bitcoin addresses as account IDs
 nearcore/               Forked nearcore: secp256k1 signature verification, BTC accounts
@@ -295,9 +295,9 @@ Latest measured pilot results (February 20, 2026):
 
 - **Bitcoin addresses as NEAR account IDs**: `near-account-id` accepts P2PKH, P2SH, P2WPKH, P2WSH, and P2TR addresses natively
 - **secp256k1 in nearcore**: transactions signed with Bitcoin keys are verified via pubkey recovery + address derivation before any action executes
-- **Patoshi balance floor**: locked Patoshi accounts are staking-only plus foundation-only transfers; the genesis balance is a permanent floor enforced in runtime
+- **Patoshi balance floor**. Genesis uses an optional CSV of heuristically attributed Bitcoin addresses to tag accounts. Each match keeps its original address and full snapshot allocation in BIT. The CSV supplies address labels only, and the fix applies to newly generated genesis files. Under the v85 design, the original owner signs an unlock request for a v2 lock. A separate funded wallet submits it and pays the fee. Unlock takes at least seven elapsed days, measured by consensus block timestamps. The epoch sweep credits the foundation account with available liquid BIT above the floor. See [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy).
 - **21M hard cap**: `MAX_SUPPLY = 21_000_000 * 10^24 yoctoBIT`; remaining emission distributed as staking rewards on the Bitcoin halving schedule, time-based not block-count-based
-- **The finney**: 1 satoshi = 10⁸ finneys = 10¹⁶ yoctoBIT; named after Hal Finney
+- **The finney**. One finney is 10⁸ yoctoBIT. In the genesis conversion, one Bitcoin satoshi maps to 10⁸ finneys (10¹⁶ yoctoBIT).
 
 ## Security
 
@@ -306,10 +306,10 @@ Launch and disclosure process tracking is documented in `docs/launch-readiness-g
 
 ## Related issues
 
-- [#2 — Quantum Resistance](https://github.com/infinitoshi/near-bit/issues/2)
-- [#10 — Patoshi Balance Floor](https://github.com/infinitoshi/near-bit/issues/10)
-- [#11 — Launch Plan](https://github.com/infinitoshi/near-bit/issues/11)
-- [Issue #11 Execution Report](docs/issue-11-execution-report.md)
+- [#2 — Quantum Resistance](https://github.com/jayzalowitz/bitcoin-infinity/issues/2)
+- [#10 — Patoshi Balance Floor](https://github.com/jayzalowitz/bitcoin-infinity/issues/10)
+- [#11 — Launch Plan](https://github.com/jayzalowitz/bitcoin-infinity/issues/11)
+- [Historical Issue #11 Execution Report](docs/issue-11-execution-report.md)
 - [TPS Benchmark Methodology](docs/benchmark-methodology.md)
 
 ## License

@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/launch/check_genesis_determinism.sh [--testnet] [--num-accounts <n>] [--utxo-snapshot <path>] [--patoshi-csv <path> --satoshi-address <btc-addr>] [--chain-id <id>] [--genesis-time <rfc3339>] [--validator-account <id>] [--validator-key <key>] [--expected-hash <sha256>] [--json-out <path>] [--keep-tmp]
+Usage: ./scripts/launch/check_genesis_determinism.sh [--testnet] [--num-accounts <n>] [--utxo-snapshot <path>] [--patoshi-csv <path>] [--chain-id <id>] [--genesis-time <rfc3339>] [--validator-account <id>] [--validator-key <key>] [--expected-hash <sha256>] [--json-out <path>] [--keep-tmp]
 
 Purpose:
   Validate launch gate #9 by generating genesis twice with identical inputs and
@@ -16,8 +16,6 @@ Modes:
 Options:
   --num-accounts <n>   Synthetic account count for --testnet mode. Default: 100.
   --patoshi-csv <path> Optional Patoshi CSV for --utxo-snapshot mode.
-  --satoshi-address <addr> Required when --patoshi-csv is provided to avoid
-                           nondeterministic auto-key generation.
   --chain-id <id>      Chain ID passed to genesis generation. Default: bitinfinity-mainnet.
   --genesis-time <ts>  Canonical genesis timestamp (RFC3339). Default: 2026-01-01T00:00:00Z.
   --validator-account <id> Validator account ID. Default: validator.bitinfinity.
@@ -33,7 +31,6 @@ MODE="testnet"
 NUM_ACCOUNTS=100
 UTXO_SNAPSHOT=""
 PATOSHI_CSV=""
-SATOSHI_ADDRESS=""
 CHAIN_ID="bitinfinity-mainnet"
 GENESIS_TIME="2026-01-01T00:00:00Z"
 VALIDATOR_ACCOUNT="validator.bitinfinity"
@@ -66,12 +63,8 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --satoshi-address)
-      if [[ $# -lt 2 ]]; then
-        echo "--satoshi-address requires a value" >&2
-        exit 1
-      fi
-      SATOSHI_ADDRESS="$2"
-      shift 2
+      echo "--satoshi-address has been removed. The CSV locks balances at their original addresses." >&2
+      exit 1
       ;;
     --num-accounts)
       if [[ $# -lt 2 ]]; then
@@ -167,23 +160,14 @@ if [[ "$MODE" == "snapshot" ]]; then
     echo "UTXO snapshot not found: $UTXO_SNAPSHOT" >&2
     exit 1
   fi
-else
-  if [[ -n "$PATOSHI_CSV" || -n "$SATOSHI_ADDRESS" ]]; then
-    echo "--patoshi-csv/--satoshi-address are only valid with --utxo-snapshot mode." >&2
-    exit 1
-  fi
+elif [[ -n "$PATOSHI_CSV" ]]; then
+  echo "--patoshi-csv is only valid with --utxo-snapshot mode." >&2
+  exit 1
 fi
 
-if [[ -n "$PATOSHI_CSV" || -n "$SATOSHI_ADDRESS" ]]; then
-  if [[ -z "$PATOSHI_CSV" || -z "$SATOSHI_ADDRESS" ]]; then
-    echo "When using Patoshi reassignment, both --patoshi-csv and --satoshi-address are required." >&2
-    echo "This avoids nondeterministic auto-keypair generation." >&2
-    exit 1
-  fi
-  if [[ ! -f "$PATOSHI_CSV" ]]; then
-    echo "Patoshi CSV not found: $PATOSHI_CSV" >&2
-    exit 1
-  fi
+if [[ -n "$PATOSHI_CSV" && ! -f "$PATOSHI_CSV" ]]; then
+  echo "Patoshi CSV not found: $PATOSHI_CSV" >&2
+  exit 1
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -231,7 +215,7 @@ run_once() {
   else
     cmd+=(--utxo-snapshot "$UTXO_SNAPSHOT")
     if [[ -n "$PATOSHI_CSV" ]]; then
-      cmd+=(--patoshi-csv "$PATOSHI_CSV" --satoshi-address "$SATOSHI_ADDRESS")
+      cmd+=(--patoshi-csv "$PATOSHI_CSV")
     fi
   fi
 

@@ -1,7 +1,5 @@
 use clap::{Parser, Subcommand};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 #[allow(dead_code)]
 mod account_manager;
@@ -31,12 +29,11 @@ enum Commands {
         #[arg(long)]
         utxo_snapshot: Option<PathBuf>,
 
-        /// Path to Patoshi addresses CSV
-        #[arg(long)]
+        /// CSV of Bitcoin addresses whose funded snapshot balances receive a Patoshi lock
+        #[arg(long, conflicts_with = "testnet")]
         patoshi_csv: Option<PathBuf>,
 
-        /// Explicit target Bitcoin address to receive reassigned Patoshi balances
-        #[arg(long)]
+        #[arg(long, hide = true)]
         satoshi_address: Option<String>,
 
         /// Output directory for genesis files
@@ -323,6 +320,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             validator_account,
             validator_key,
         } => {
+            if satoshi_address.is_some() {
+                return Err("--satoshi-address is obsolete. Use --patoshi-csv with the original Bitcoin addresses.".into());
+            }
+
             println!("Bitcoin Infinity Genesis Generator");
             println!("==============================");
             println!();
@@ -339,7 +340,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 balance_yocto: 1_000_000_000_000_000_000_000_000_000_000, // 1,000,000 BIT
             };
 
-            let mut patoshi_registry: BTreeMap<String, u128> = BTreeMap::new();
+            let patoshi_addresses = patoshi_csv
+                .as_deref()
+                .map(patoshi::load_patoshi_addresses)
+                .transpose()?
+                .unwrap_or_default();
             let utxos = if testnet {
                 println!("Mode: TESTNET (synthetic data)");
                 println!("Accounts: {}", num_accounts);
@@ -367,83 +372,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
-                if let Some(path) = &patoshi_csv {
-                    println!("Patoshi CSV: {}", path.display());
-                }
-
-                // Parse real UTXO snapshot
                 let mut parser = utxo_parser::UtxoParser::new(&snapshot_path)?;
-                let mut utxos = parser.parse_and_aggregate()?;
-
-                // Apply Patoshi reassignment if CSV provided
-                if let Some(csv_path) = patoshi_csv {
-                    let patoshi_addrs = patoshi::load_patoshi_addresses(&csv_path)?;
-                    let mut generated_keypair: Option<keygen::Keypair> = None;
-                    let target_address = if let Some(addr) = satoshi_address {
-                        let parsed = bitcoin::Address::from_str(&addr)
-                            .map_err(|e| format!("Invalid --satoshi-address: {}", e))?
-                            .require_network(bitcoin::Network::Bitcoin)
-                            .map_err(|e| format!("--satoshi-address must be mainnet: {}", e))?;
-                        parsed.to_string()
-                    } else {
-                        let kp = keygen::generate_keypair()?;
-                        let addr = kp.bitcoin_address.clone();
-                        generated_keypair = Some(kp);
-                        addr
-                    };
-
-                    let reassignment =
-                        patoshi::reassign_patoshi(&mut utxos, &patoshi_addrs, &target_address);
-
-                    if reassignment.total_satoshis > 0 {
-                        println!(
-                            "  Patoshi addresses removed: {}",
-                            reassignment.addresses_removed
-                        );
-                        println!(
-                            "  Patoshi satoshis reassigned: {} -> {}",
-                            reassignment.total_satoshis, reassignment.target_address
-                        );
-                        let genesis_floor_yocto =
-                            reassignment.total_satoshis as u128 * 10u128.pow(16);
-                        patoshi_registry
-                            .insert(reassignment.target_address.clone(), genesis_floor_yocto);
-
-                        if let Some(kp) = generated_keypair {
-                            std::fs::create_dir_all(&output_dir)?;
-                            let key_path = output_dir.join("patoshi-keypair.txt");
-                            let key_file_contents = format!(
-                                "address={}\nprivate_key_wif={}\n",
-                                kp.bitcoin_address, kp.private_key_wif
-                            );
-                            std::fs::write(&key_path, key_file_contents)?;
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = std::fs::set_permissions(
-                                    &key_path,
-                                    std::fs::Permissions::from_mode(0o600),
-                                );
-                            }
-                            println!("✓ Patoshi reassigned to generated Bitcoin address");
-                            println!("  Address: {}", kp.bitcoin_address);
-                            println!("  Key file: {}", key_path.display());
-                            println!("  WARNING: Keep patoshi-keypair.txt secure and offline.");
-                        } else {
-                            println!("✓ Patoshi reassigned to provided --satoshi-address");
-                            println!("  Address: {}", target_address);
-                        }
-                    }
-                }
-
-                utxos
+                parser.parse_and_aggregate()?
             };
 
             // Build nearcore-compatible genesis
             let builder =
                 genesis_builder::GenesisBuilder::new(chain_id.clone(), output_dir.clone())
                     .with_genesis_time(genesis_time)?;
-            builder.build(&utxos, &validator, &patoshi_registry)?;
+            builder.build(&utxos, &validator, &patoshi_addresses)?;
             println!();
             println!("✓ Genesis written to {}", output_dir.display());
         }

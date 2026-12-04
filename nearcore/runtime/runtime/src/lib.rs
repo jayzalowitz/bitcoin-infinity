@@ -437,6 +437,7 @@ impl Runtime {
         action_hash: &CryptoHash,
         action_index: usize,
         actions: &[Action],
+        patoshi_lock: Option<&bitcoin_tx::PatoshiLock>,
         epoch_info_provider: &dyn EpochInfoProvider,
     ) -> Result<ActionResult, RuntimeError> {
         let exec_fees = exec_fee(&apply_state.config, action, receipt.receiver_id());
@@ -478,6 +479,43 @@ impl Runtime {
         if let Err(e) = check_actor_permissions(action, account, actor_id, account_id) {
             result.result = Err(e);
             return Ok(result);
+        }
+        if let Some(lock) = patoshi_lock {
+            match action {
+                // Incoming transfers and refunds credit the locked account.
+                Action::Transfer(_) => (),
+                Action::FunctionCall(call)
+                    if is_the_only_action
+                        && !is_refund
+                        && call.method_name == bitcoin_tx::PATOSHI_AUTH_METHOD =>
+                {
+                    if let bitcoin_tx::PatoshiLock::Owner(record) = lock {
+                        bitcoin_tx::apply_patoshi_owner_operation(
+                            state_update,
+                            apply_state,
+                            account_id,
+                            account.as_mut().expect(EXPECT_ACCOUNT_EXISTS),
+                            record,
+                            call,
+                            epoch_info_provider,
+                            &mut result,
+                        )?;
+                    } else {
+                        result.result = Err(bitcoin_tx::patoshi_action_error(
+                            "Legacy Patoshi lock has no original owner record",
+                        )
+                        .into());
+                    }
+                    return Ok(result);
+                }
+                _ => {
+                    result.result = Err(bitcoin_tx::patoshi_action_error(
+                        "Action is unavailable on a locked Patoshi account",
+                    )
+                    .into());
+                    return Ok(result);
+                }
+            }
         }
         match action {
             Action::CreateAccount(_) => {
@@ -722,6 +760,18 @@ impl Runtime {
         // TODO(#8806): Support compute costs for actions. For now they match burnt gas.
         result.compute_usage = exec_fees.as_gas();
 
+        let patoshi_lock = if ProtocolFeature::PatoshiOwnerAuthorization
+            .enabled(apply_state.current_protocol_version)
+        {
+            bitcoin_tx::get_patoshi_owner_lock(
+                state_update,
+                account_id,
+                apply_state.block_timestamp,
+            )?
+        } else {
+            None
+        };
+
         // Executing actions one by one
         for (action_index, action) in action_receipt.actions().iter().enumerate() {
             let action_hash = create_action_hash_from_receipt_id(
@@ -742,6 +792,7 @@ impl Runtime {
                 &action_hash,
                 action_index,
                 &action_receipt.actions(),
+                patoshi_lock.as_ref(),
                 epoch_info_provider,
             )?;
             if new_result.result.is_ok() {
@@ -1353,7 +1404,7 @@ impl Runtime {
         &self,
         state_update: &mut TrieUpdate,
         validator_accounts_update: &ValidatorAccountsUpdate,
-        epoch_height: EpochHeight,
+        apply_state: &ApplyState,
     ) -> Result<(), RuntimeError> {
         for (account_id, max_of_stakes) in &validator_accounts_update.stake_info {
             if let Some(mut account) = get_account(state_update, account_id)? {
@@ -1444,7 +1495,7 @@ impl Runtime {
             }
         }
 
-        self.sweep_patoshi_excess(state_update, epoch_height)?;
+        self.sweep_patoshi_excess(state_update, apply_state)?;
         state_update.commit(StateChangeCause::ValidatorAccountsUpdate);
 
         Ok(())
@@ -1456,8 +1507,9 @@ impl Runtime {
     fn sweep_patoshi_excess(
         &self,
         state_update: &mut TrieUpdate,
-        epoch_height: EpochHeight,
+        apply_state: &ApplyState,
     ) -> Result<(), RuntimeError> {
+        let epoch_height = apply_state.epoch_height;
         let patoshi_accounts = bitcoin_tx::get_patoshi_index(state_update)?;
         if patoshi_accounts.is_empty() {
             return Ok(());
@@ -1467,12 +1519,23 @@ impl Runtime {
         let mut swept_accounts: usize = 0;
 
         for account_id in patoshi_accounts {
-            let Some(record) = bitcoin_tx::get_patoshi_record(state_update, &account_id)? else {
+            let floor = if ProtocolFeature::PatoshiOwnerAuthorization
+                .enabled(apply_state.current_protocol_version)
+            {
+                bitcoin_tx::get_patoshi_owner_lock(
+                    state_update,
+                    &account_id,
+                    apply_state.block_timestamp,
+                )?
+                .map(|lock| lock.floor())
+            } else {
+                bitcoin_tx::get_patoshi_record(state_update, &account_id)?
+                    .filter(|record| bitcoin_tx::is_patoshi_locked(record, epoch_height))
+                    .map(|record| record.genesis_balance)
+            };
+            let Some(floor) = floor else {
                 continue;
             };
-            if !bitcoin_tx::is_patoshi_locked(&record, epoch_height) {
-                continue;
-            }
 
             let mut account = get_account(state_update, &account_id)?.ok_or_else(|| {
                 StorageError::StorageInconsistentState(format!(
@@ -1481,11 +1544,8 @@ impl Runtime {
                 ))
             })?;
 
-            let (sweep_amount, unswept_excess) = bitcoin_tx::compute_patoshi_sweep(
-                account.amount(),
-                account.locked(),
-                record.genesis_balance,
-            );
+            let (sweep_amount, unswept_excess) =
+                bitcoin_tx::compute_patoshi_sweep(account.amount(), account.locked(), floor);
             if sweep_amount == Balance::ZERO {
                 if unswept_excess > Balance::ZERO {
                     tracing::warn!(
@@ -1608,7 +1668,7 @@ impl Runtime {
             self.update_validator_accounts(
                 &mut processing_state.state_update,
                 validator_accounts_update,
-                apply_state.epoch_height,
+                apply_state,
             )?;
         }
 
@@ -1972,10 +2032,33 @@ impl Runtime {
                 Some(Err(e)) => return Err(e.clone().into()),
                 None => unreachable!("accounts should've been prefetched"),
             };
+            let owner_authorization = ProtocolFeature::PatoshiOwnerAuthorization
+                .enabled(processing_state.protocol_version);
+            let patoshi_lock = if owner_authorization {
+                bitcoin_tx::get_patoshi_owner_lock(
+                    &processing_state.state_update,
+                    signer_id,
+                    processing_state.apply_state.block_timestamp,
+                )?
+            } else {
+                None
+            };
+            if let Some(lock) = &patoshi_lock {
+                if let Err(error) = lock.validate_transaction(&tx.transaction, protocol_version) {
+                    metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
+                    Self::register_outcome(
+                        protocol_version,
+                        &mut processing_state.outcomes,
+                        ExecutionOutcomeWithId::failed(tx, error),
+                    );
+                    continue;
+                }
+            }
+
             // For Bitcoin address accounts without pre-registered access keys,
             // try signature recovery before the standard access key lookup.
             // If recovery succeeds, persist the key to trie and update the DashMap entry in-place.
-            if bitcoin_tx::is_bitcoin_address(signer_id) {
+            if !owner_authorization && bitcoin_tx::is_bitcoin_address(signer_id) {
                 let needs_recovery = {
                     let ak_entry = access_keys.get(&(signer_id, pubkey));
                     matches!(ak_entry.as_deref(), Some(Ok(None)))
@@ -1992,6 +2075,7 @@ impl Runtime {
                         tx_hash_bytes,
                         block_height,
                         tx.transaction.nonce().nonce(),
+                        protocol_version,
                     ) {
                         Ok(true) => {
                             // Update the prefetched cache entry after successful registration.
@@ -2019,6 +2103,26 @@ impl Runtime {
             let mut access_key = match access_keys.get(&(signer_id, pubkey)) {
                 Some(entry) => match entry.value() {
                     Ok(Some(ak)) => ak.clone(),
+                    Ok(None)
+                        if owner_authorization && bitcoin_tx::is_bitcoin_address(signer_id) =>
+                    {
+                        match bitcoin_tx::bitcoin_access_key_for_transaction(
+                            tx,
+                            block_height,
+                            protocol_version,
+                        ) {
+                            Ok(access_key) => access_key,
+                            Err(error) => {
+                                metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
+                                Self::register_outcome(
+                                    protocol_version,
+                                    &mut processing_state.outcomes,
+                                    ExecutionOutcomeWithId::failed(tx, error),
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     Ok(None) => {
                         if bitcoin_tx::is_bitcoin_address(signer_id) {
                             let hash = tx.get_hash();
@@ -2031,6 +2135,7 @@ impl Runtime {
                                 tx_hash_bytes,
                                 block_height,
                                 tx.transaction.nonce().nonce(),
+                                protocol_version,
                             ) {
                                 Ok(true) => {
                                     let reloaded_key = get_access_key(
@@ -2202,9 +2307,31 @@ impl Runtime {
                     (outcome, result)
                 }
                 TxVerdict::Success(result) => {
-                    if let Some(mut record) =
+                    if let Some(lock) = &patoshi_lock {
+                        let post_tx_total_balance = result
+                            .new_account_amount
+                            .checked_add(account.locked())
+                            .ok_or(IntegerOverflowError)?;
+                        if post_tx_total_balance < lock.floor() {
+                            metrics::TRANSACTION_PROCESSED_FAILED_TOTAL.inc();
+                            let error = bitcoin_tx::patoshi_validation_error(
+                                "patoshi_below_genesis_floor",
+                                protocol_version,
+                            );
+                            Self::register_outcome(
+                                protocol_version,
+                                &mut processing_state.outcomes,
+                                ExecutionOutcomeWithId::failed(tx, error),
+                            );
+                            continue;
+                        }
+                    }
+                    let legacy_record = if owner_authorization {
+                        None
+                    } else {
                         bitcoin_tx::get_patoshi_record(&processing_state.state_update, signer_id)?
-                    {
+                    };
+                    if let Some(mut record) = legacy_record {
                         let post_tx_total_balance = result
                             .new_account_amount
                             .checked_add(account.locked())

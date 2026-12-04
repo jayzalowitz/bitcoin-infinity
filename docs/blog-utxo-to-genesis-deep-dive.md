@@ -13,7 +13,7 @@ This post summarizes the implemented pipeline and the verification controls arou
 
 ## Input Model
 
-The genesis pipeline consumes Bitcoin UTXO snapshot data and converts balances into account records.
+The genesis pipeline consumes Bitcoin UTXO snapshot data and converts BTC-denominated snapshot amounts into BIT account records on Bitcoin Infinity. The Patoshi genesis fix uses an optional CSV of heuristic address labels to tag matching accounts while preserving each original address and snapshot amount. See the [Patoshi floor explainer](blog-patoshi-balance-floor-explainer.md).
 
 At launch-readiness level, three checks are required:
 

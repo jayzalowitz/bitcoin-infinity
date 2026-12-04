@@ -445,16 +445,20 @@ pub(crate) fn apply_delegate_action(
 ) -> Result<(), RuntimeError> {
     let delegate_action = &signed_delegate_action.delegate_action;
 
-    if let Some(record) = crate::bitcoin_tx::get_patoshi_record(state_update, sender_id)? {
-        if crate::bitcoin_tx::is_patoshi_locked(&record, apply_state.epoch_height) {
-            result.result = Err(ActionErrorKind::DelegateActionAccessKeyError(
-                InvalidAccessKeyError::MethodNameMismatch {
-                    method_name: "Patoshi locked account cannot use DelegateAction".to_string(),
-                },
-            )
-            .into());
-            return Ok(());
-        }
+    // At v85 the receipt action guard handles all delegate actions on locked accounts.
+    let legacy_locked = !ProtocolFeature::PatoshiOwnerAuthorization
+        .enabled(apply_state.current_protocol_version)
+        && crate::bitcoin_tx::get_patoshi_record(state_update, sender_id)?.is_some_and(|record| {
+            crate::bitcoin_tx::is_patoshi_locked(&record, apply_state.epoch_height)
+        });
+    if legacy_locked {
+        result.result = Err(ActionErrorKind::DelegateActionAccessKeyError(
+            InvalidAccessKeyError::MethodNameMismatch {
+                method_name: "Patoshi locked account cannot use DelegateAction".to_string(),
+            },
+        )
+        .into());
+        return Ok(());
     }
 
     if !signed_delegate_action.verify() {

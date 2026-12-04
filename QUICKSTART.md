@@ -5,7 +5,7 @@
 Bitcoin Infinity is a new L1 blockchain that combines:
 - **NEAR Protocol's execution engine** - Smart contracts, sharding, 1-second finality
 - **Bitcoin's address space** - Your Bitcoin private key is your Bitcoin Infinity private key
-- **Bitcoin's token count** - Same ~21M BIT token supply, with Satoshi's coins reassigned to a new key
+- **Bitcoin-style supply cap**. Bitcoin Infinity uses BIT, a separate asset with a 21 million supply cap.
 
 Your existing Bitcoin wallet is your Bitcoin Infinity wallet. No migration, no claiming, no new software.
 
@@ -114,13 +114,10 @@ From the user's perspective, there's zero difference - transactions just work.
 
 ## Token Denomination
 
-Bitcoin Infinity uses the same token model as NEAR:
+BIT is the native asset of Bitcoin Infinity. BTC is the native asset of Bitcoin.
 
-- **1 BIT** = 10^24 yoctoBIT (smallest unit)
-- **1 Satoshi** = 10^16 yoctoBIT (from Bitcoin conversion)
-
-So if you had 1 BTC on Bitcoin, you have 100,000,000 satoshis, which equals:
-- 100,000,000 × 10^16 = 10^24 yoctoBIT = **1 BIT** ✓
+- **1 BIT** equals 10^24 yoctoBIT, the smallest unit on Bitcoin Infinity.
+- For a snapshot-derived genesis, each Bitcoin satoshi maps to 10^16 yoctoBIT. An address with 1 BTC in the snapshot therefore maps to a 1 BIT genesis allocation on Bitcoin Infinity.
 
 ## Testnet vs Mainnet
 
@@ -130,11 +127,11 @@ So if you had 1 BTC on Bitcoin, you have 100,000,000 satoshis, which equals:
 - Any Bitcoin address works
 - No real value
 
-### Mainnet (When Bitcoin Core Syncs)
-- Real Bitcoin UTXO snapshot via `bitcoin-cli dumptxoutset`
-- Satoshi's ~1.1M BTC reassigned to a new key (holder's key)
-- Full network with validators
-- Real value
+### Snapshot-derived genesis
+
+- `bitcoin-cli dumptxoutset` provides the Bitcoin snapshot.
+- The optional `--patoshi-csv` imports heuristically attributed address labels. Each matching allocation stays at its original Bitcoin address in the new genesis, with its full snapshot amount converted to BIT.
+- The [Patoshi floor policy](docs/tokenomics-and-governance.md#patoshi-floor-policy) describes the proposed runtime restrictions. Launch status is tracked in the [launch readiness gates](docs/launch-readiness-gates.md).
 
 ## Next Steps
 
@@ -156,7 +153,7 @@ cargo run -p bitinfinity-tools -- keygen
 # Generate testnet genesis
 cargo run -p bitinfinity-tools -- generate-genesis --testnet
 
-# Generate mainnet genesis (when Bitcoin Core syncs)
+# Generate a snapshot-derived genesis with optional Patoshi address labels
 cargo run -p bitinfinity-tools -- generate-genesis \
   --utxo-snapshot ~/.bitcoin/utxo_snapshot.dat \
   --patoshi-csv ./patoshi_addresses.csv
@@ -199,7 +196,7 @@ Same as Bitcoin - it's gone. Bitcoin Infinity doesn't custodize keys.
 Not directly. Bitcoin Infinity is a separate blockchain. Cross-chain bridges could be built, but they're not in scope for launch.
 
 **Q: When is mainnet?**
-When Bitcoin Core finishes syncing, we parse the real UTXO set and launch mainnet with Satoshi's coins reassigned. See `docs/launch-readiness-gates.md` for current gate status.
+A snapshot-derived genesis is one input to mainnet readiness. See [launch readiness gates](docs/launch-readiness-gates.md) for the current gate status.
 
 **Q: How fast is Bitcoin Infinity?**
 1-second block time, instant finality via Doomslug consensus (same as NEAR).

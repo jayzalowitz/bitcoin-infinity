@@ -4,13 +4,17 @@
 //! produces a single genesis.json file (with embedded records) that passes
 //! nearcore's genesis validation.
 
+use crate::YOCTO_PER_SATOSHI;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use bitcoin::{Address, AddressType, Network};
 use borsh::{BorshDeserialize, BorshSerialize};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::str::FromStr;
 
 // ============================================================================
 // nearcore-compatible genesis types
@@ -122,14 +126,16 @@ pub enum AccessKeyPermission {
 
 /// No-code hash: 32 zero bytes encoded as base58
 const NO_CODE_HASH: &str = "11111111111111111111111111111111";
-const PATOSHI_RECORD_DATA_KEY: &[u8] = b"bitinfinity:patoshi:v1";
+const PATOSHI_RECORD_DATA_KEY: &[u8] = b"bitinfinity:patoshi:v2";
+const PATOSHI_DOMAIN_TAG: &[u8] = b"bitinfinity:patoshi:genesis-domain:v2\0";
 const PATOSHI_INDEX_DATA_KEY: &[u8] = b"bitinfinity:patoshi:index:v1";
 
 #[derive(Debug, Clone, BorshDeserialize, BorshSerialize)]
 struct PatoshiRecord {
     genesis_balance: u128,
-    is_locked: bool,
-    unlock_epoch: Option<u64>,
+    domain: [u8; 32],
+    unlock_at_ns: u64,
+    next_nonce: u64,
 }
 
 // ============================================================================
@@ -179,9 +185,17 @@ impl GenesisBuilder {
         &self,
         utxo_map: &BTreeMap<String, u64>,
         validator: &ValidatorConfig,
-        patoshi_registry: &BTreeMap<String, u128>,
+        patoshi_addresses: &HashSet<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        fs::create_dir_all(&self.output_dir)?;
+        let canonical_validator_address = Address::from_str(&validator.account_id)
+            .ok()
+            .and_then(|address| address.require_network(Network::Bitcoin).ok())
+            .map(|address| address.to_string());
+        if utxo_map.contains_key(&validator.account_id)
+            || canonical_validator_address.is_some_and(|address| utxo_map.contains_key(&address))
+        {
+            return Err("Validator account collides with a Bitcoin snapshot address".into());
+        }
 
         let mut records = Vec::new();
         let mut total_supply: u128 = 0;
@@ -230,12 +244,29 @@ impl GenesisBuilder {
 
         // 3. Add all Bitcoin address accounts from UTXO data.
         // Keep canonical address casing so account IDs match real Bitcoin addresses.
+        let mut patoshi_registry = Vec::new();
         for (addr, satoshis) in utxo_map {
-            if addr == &validator.account_id || addr == &treasury_account {
-                continue;
+            if addr == &treasury_account {
+                return Err("Treasury account collides with a Bitcoin snapshot address".into());
             }
 
-            let yocto = *satoshis as u128 * 10u128.pow(16);
+            let yocto = u128::from(*satoshis) * YOCTO_PER_SATOSHI;
+            if *satoshis != 0 && patoshi_addresses.contains(addr) {
+                let supports_owner_proof = Address::from_str(addr)
+                    .and_then(|address| address.require_network(Network::Bitcoin))
+                    .is_ok_and(|address| {
+                        matches!(
+                            address.address_type(),
+                            Some(AddressType::P2pkh | AddressType::P2wpkh)
+                        ) && address.to_string() == *addr
+                    });
+                if !supports_owner_proof {
+                    return Err(format!(
+                        "Funded Patoshi CSV address {addr} must be canonical mainnet P2PKH or P2WPKH for v85 owner proofs"
+                    ).into());
+                }
+                patoshi_registry.push((addr, yocto));
+            }
             total_supply = total_supply
                 .checked_add(yocto)
                 .ok_or("Total supply overflow")?;
@@ -254,15 +285,17 @@ impl GenesisBuilder {
         }
 
         // 4. Write Patoshi lock records + global Patoshi index as protocol-level contract data.
+        let patoshi_start = records.len();
         if !patoshi_registry.is_empty() {
             let key_b64 = BASE64_STANDARD.encode(PATOSHI_RECORD_DATA_KEY);
             let mut patoshi_accounts = Vec::with_capacity(patoshi_registry.len());
-            for (account_id, genesis_balance) in patoshi_registry {
+            for &(account_id, genesis_balance) in &patoshi_registry {
                 patoshi_accounts.push(account_id.clone());
                 let value = PatoshiRecord {
-                    genesis_balance: *genesis_balance,
-                    is_locked: true,
-                    unlock_epoch: None,
+                    genesis_balance,
+                    domain: [0; 32],
+                    unlock_at_ns: 0,
+                    next_nonce: 0,
                 };
                 let value_b64 = BASE64_STANDARD.encode(borsh::to_vec(&value)?);
                 records.push(StateRecord::Data {
@@ -283,8 +316,8 @@ impl GenesisBuilder {
         }
 
         // 5. Build the complete genesis
-        let genesis = Genesis {
-            protocol_version: 84,
+        let mut genesis = Genesis {
+            protocol_version: if patoshi_registry.is_empty() { 84 } else { 85 },
             genesis_time: self
                 .genesis_time
                 .clone()
@@ -332,6 +365,26 @@ impl GenesisBuilder {
             records,
         };
 
+        if !patoshi_registry.is_empty() {
+            // Hash the whole manifest with the lock domains zeroed to avoid a circular hash.
+            let mut hasher = Sha256::new();
+            hasher.update(PATOSHI_DOMAIN_TAG);
+            serde_json::to_writer(&mut hasher, &genesis)?;
+            let domain = hasher.finalize().into();
+
+            for record in
+                &mut genesis.records[patoshi_start..patoshi_start + patoshi_registry.len()]
+            {
+                if let StateRecord::Data { value, .. } = record {
+                    let mut lock =
+                        PatoshiRecord::try_from_slice(&BASE64_STANDARD.decode(&*value)?)?;
+                    lock.domain = domain;
+                    *value = BASE64_STANDARD.encode(borsh::to_vec(&lock)?);
+                }
+            }
+        }
+
+        fs::create_dir_all(&self.output_dir)?;
         let genesis_path = self.output_dir.join("genesis.json");
         let genesis_json = serde_json::to_string_pretty(&genesis)?;
         fs::write(&genesis_path, &genesis_json)?;
@@ -379,7 +432,7 @@ mod tests {
             1_000_000_000,
         );
 
-        builder.build(&utxos, &test_validator(), &BTreeMap::new())?;
+        builder.build(&utxos, &test_validator(), &HashSet::new())?;
 
         let genesis_path = temp_dir.join("genesis.json");
         assert!(genesis_path.exists());
@@ -447,7 +500,7 @@ mod tests {
         utxos.insert("1addr3xxxxxxxxxxxxxxxxxxxxxxx9Cjx9".to_string(), 50_000_000);
 
         let validator = test_validator();
-        builder.build(&utxos, &validator, &BTreeMap::new())?;
+        builder.build(&utxos, &validator, &HashSet::new())?;
 
         let content = fs::read_to_string(temp_dir.join("genesis.json"))?;
         let genesis: Genesis = serde_json::from_str(&content)?;
@@ -474,11 +527,10 @@ mod tests {
         let sats = 42u64;
         utxos.insert(patoshi_addr.clone(), sats);
 
-        let mut patoshi_registry = BTreeMap::new();
-        let expected_floor = sats as u128 * 10u128.pow(16);
-        patoshi_registry.insert(patoshi_addr.clone(), expected_floor);
+        let expected_floor = u128::from(sats) * YOCTO_PER_SATOSHI;
+        let patoshi_addresses = HashSet::from([patoshi_addr.clone()]);
 
-        builder.build(&utxos, &test_validator(), &patoshi_registry)?;
+        builder.build(&utxos, &test_validator(), &patoshi_addresses)?;
 
         let content = fs::read_to_string(temp_dir.join("genesis.json"))?;
         let genesis: Genesis = serde_json::from_str(&content)?;
@@ -519,8 +571,10 @@ mod tests {
         let parsed_index: Vec<String> = BorshDeserialize::try_from_slice(&index_bytes)?;
 
         assert_eq!(parsed.genesis_balance, expected_floor);
-        assert!(parsed.is_locked);
-        assert_eq!(parsed.unlock_epoch, None);
+        assert_eq!(genesis.protocol_version, 85);
+        assert_ne!(parsed.domain, [0; 32]);
+        assert_eq!(parsed.unlock_at_ns, 0);
+        assert_eq!(parsed.next_nonce, 0);
         assert_eq!(parsed_index, vec![patoshi_addr]);
 
         fs::remove_dir_all(&temp_dir)?;
