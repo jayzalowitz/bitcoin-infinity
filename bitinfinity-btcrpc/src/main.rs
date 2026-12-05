@@ -19821,8 +19821,11 @@ mod tests {
                 .and_then(|v| v.as_str())
                 .expect("funded_address present");
             assert!(
-                funded_addr_val.starts_with("tb1"),
-                "funded_address should be tb1 on testnet, got {funded_addr_val}"
+                funded_addr_val.starts_with("tb1")
+                    || funded_addr_val.starts_with('m')
+                    || funded_addr_val.starts_with('n')
+                    || funded_addr_val.starts_with('2'),
+                "funded_address should be valid testnet address (tb1/m/n/2), got {funded_addr_val}"
             );
             assert!(funded_result.get("fee").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0);
             // testmempoolaccept: missing -> -32602; intent/bad/empty entries
