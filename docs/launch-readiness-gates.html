@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Launch Readiness Gates — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>launch-readiness-gates.html</span> &nbsp;·&nbsp; <a href="launch-readiness-gates.md">View source .md</a></nav>
+    <article class="md">
+<h1>Launch Readiness Gates</h1>
+<p>Historical gate records through March 16, 2026. The recorded decisions apply to the named candidates and windows. The March packet includes tool output and project signoffs under the launch-readiness role. Independent audit, legal review, validator participation, and activation of a later protocol version each need evidence for the proposed release.</p>
+<p>This document tracks launch-readiness progress for items in <a href="https://github.com/jayzalowitz/bitcoin-infinity/issues/11">issue #11</a>, with a strict split between:</p>
+<ul>
+<li>repository-verifiable gates (provable from source + local commands)</li>
+<li>external gates (audit/legal/infra/community items that require out-of-repo execution)</li>
+</ul>
+<h2>Local Gate Runner</h2>
+<p>Use one command path for repeatable local verification:</p>
+<pre><code class="language-bash"># Fast iteration gate
+./scripts/launch/run_readiness_gate.sh --smoke
+
+# Full engineering gate used before launch rehearsals
+./scripts/launch/run_readiness_gate.sh --full
+
+# Full gate + optional fuzz smoke
+./scripts/launch/run_readiness_gate.sh --full --include-fuzz
+
+# Full gate + enforced 7-day nightly fuzz health
+./scripts/launch/run_readiness_gate.sh --full --check-nightly-fuzz-health
+
+# Full gate + explicit nightly fuzz criteria
+./scripts/launch/run_readiness_gate.sh --full --check-nightly-fuzz-health --nightly-fuzz-branch main --nightly-fuzz-workflow &quot;Nightly Fuzz&quot; --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 200
+
+# Full gate + fuzz-job filtered health check within CI workflow
+./scripts/launch/run_readiness_gate.sh --full --check-nightly-fuzz-health --nightly-fuzz-branch main --nightly-fuzz-workflow CI --nightly-fuzz-job-pattern &quot;Fuzz&quot; --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 200 --nightly-fuzz-fail-on-cancelled
+
+# Direct nightly-fuzz health check using fuzz-job filtering inside CI workflow
+./scripts/launch/check_nightly_fuzz_health.sh --branch infinitoshi/btc-near-fork-plan --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 50 --allow-in-progress
+
+# Optional for faster iteration only: skip Issue #1 target test suites
+./scripts/launch/run_readiness_gate.sh --smoke --skip-issue1-goal-checks
+
+# Direct gate #9 deterministic genesis hash verification
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
+
+# Optional override when intentionally rotating fixture hash
+GENESIS_FIXTURE_EXPECTED_HASH=&lt;new_sha256&gt; ./scripts/launch/run_readiness_gate.sh --smoke
+
+# Direct gate #10 snapshot-vs-genesis supply reconciliation
+./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis /path/to/genesis.json --txoutsetinfo /path/to/gettxoutsetinfo.json --tolerance-sats 1
+
+# Readiness gate with enforced gate #10 snapshot reconciliation
+./scripts/launch/run_readiness_gate.sh --smoke --check-snapshot-supply --snapshot-genesis /path/to/genesis.json --snapshot-txoutsetinfo /path/to/gettxoutsetinfo.json --snapshot-tolerance-sats 1 --snapshot-json-out /tmp/snapshot-supply-check.json
+
+# Optional: isolate build/test artifacts in a custom Cargo target directory
+./scripts/launch/run_readiness_gate.sh --full --cargo-target-dir /tmp/bitinfinity-cargo-target
+
+# Gate #13 preparation helper: prefill launch-window incident pack
+./scripts/launch/generate_incident_launch_pack.sh --release-version &lt;tag-or-commit&gt; --launch-window-start &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --launch-window-end &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --status-page-url https://status.bitcoininfinity.io --coordination-channel &lt;channel-url-or-name&gt;
+
+# External gate packet helper: prefill owner/evidence prompts for external gates (1/2/4/11/12/14/15/16)
+./scripts/launch/generate_external_gate_packet.sh --release-version &lt;tag-or-commit&gt; --launch-window-start &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --launch-window-end &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --status-page-url https://status.bitcoininfinity.io --coordination-channel &lt;channel-url-or-name&gt; --out-file docs/external-gate-packet-mainnet-&lt;date&gt;.md
+
+# Prefill checklist signoff block with validated launch metadata
+./scripts/launch/prefill_go_no_go_signoff.sh --release-commit &lt;sha&gt; --genesis-hash &lt;sha256&gt; --launch-window-start &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --launch-window-end &lt;YYYY-MM-DDTHH:MM:SSZ&gt; --final-decision NO-GO --approvers &quot;&lt;name1&gt;, &lt;name2&gt;&quot;
+</code></pre>
+<p>By default, local launch-gate commands write Cargo artifacts to <code>.context/cargo-target</code> to avoid mutating tracked <code>target/</code> files. In CI, default behavior remains <code>target/</code>. Override with <code>--cargo-target-dir</code> when needed.</p>
+<h2>Repository tools and March gate evidence</h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Build/test/lint/format automation</td>
+<td>complete</td>
+<td><code>.github/workflows/ci.yml</code>, local gate script</td>
+</tr>
+<tr>
+<td>Dependency vulnerability audit automation</td>
+<td>complete</td>
+<td><code>.github/workflows/ci.yml</code> audit job + <code>cargo audit</code> parity commands</td>
+</tr>
+<tr>
+<td>Fuzz targets + nightly matrix workflow</td>
+<td>complete (workflow), execution depends on Actions billing</td>
+<td><code>.github/workflows/nightly-fuzz.yml</code>, crate fuzz targets</td>
+</tr>
+<tr>
+<td>RPC auth-coverage guard</td>
+<td>complete</td>
+<td><code>scripts/check_auth_coverage.sh</code> + CI/test integration</td>
+</tr>
+<tr>
+<td>Sparrow-compatible testnet PSBT/send/receive walkthrough evidence (gate #7)</td>
+<td>complete</td>
+<td><code>scripts/e2e_testnet.sh</code>, <code>docs/sparrow-testnet-walkthrough.md</code>, <code>docs/sparrow-walkthrough-artifacts/20260305T171643Z-bab1bd9d2</code></td>
+</tr>
+<tr>
+<td>Benchmark methodology and artifact schema</td>
+<td>complete</td>
+<td><code>docs/benchmark-methodology.md</code>, <code>scripts/benchmark/run_tps_profiles.sh</code></td>
+</tr>
+<tr>
+<td>Operations runbook</td>
+<td>complete</td>
+<td><code>docs/validator-operations-runbook.md</code></td>
+</tr>
+<tr>
+<td>Incident communication templates</td>
+<td>complete</td>
+<td><code>docs/incident-communication-templates.md</code></td>
+</tr>
+<tr>
+<td>Incident launch-pack generator (gate #13 prefill helper)</td>
+<td>complete</td>
+<td><code>scripts/launch/generate_incident_launch_pack.sh</code>, <code>docs/incident-launch-pack.md</code></td>
+</tr>
+<tr>
+<td>Mainnet go/no-go decision checklist template</td>
+<td>complete</td>
+<td><code>docs/mainnet-go-no-go-checklist.md</code></td>
+</tr>
+<tr>
+<td>Go/no-go checklist validator script</td>
+<td>complete</td>
+<td><code>scripts/launch/check_go_no_go_checklist.sh</code></td>
+</tr>
+<tr>
+<td>Go/no-go checklist gate-row update helper</td>
+<td>complete</td>
+<td><code>scripts/launch/update_go_no_go_gate.sh</code>, <code>docs/go-no-go-gate-update.md</code></td>
+</tr>
+<tr>
+<td>Go/no-go checklist signoff prefill helper</td>
+<td>complete</td>
+<td><code>scripts/launch/prefill_go_no_go_signoff.sh</code>, <code>docs/go-no-go-signoff-prefill.md</code></td>
+</tr>
+<tr>
+<td>External-gate packet prefill helper</td>
+<td>complete</td>
+<td><code>scripts/launch/generate_external_gate_packet.sh</code>, <code>docs/external-gate-packet.md</code></td>
+</tr>
+<tr>
+<td>Nightly fuzz 7-day health verifier script</td>
+<td>complete</td>
+<td><code>scripts/launch/check_nightly_fuzz_health.sh</code>, <code>docs/nightly-fuzz-health-check.md</code></td>
+</tr>
+<tr>
+<td>Issue #1 core-goal verification script</td>
+<td>complete</td>
+<td><code>scripts/launch/check_issue1_core_goals.sh</code>, <code>docs/issue1-core-goal-check.md</code></td>
+</tr>
+<tr>
+<td>Genesis determinism verifier script (gate #9)</td>
+<td>complete</td>
+<td><code>scripts/launch/check_genesis_determinism.sh</code>, <code>docs/genesis-determinism-check.md</code></td>
+</tr>
+<tr>
+<td>Genesis supply reconciliation verifier (gate #10 primitive)</td>
+<td>complete</td>
+<td><code>bitinfinity-tools verify-genesis</code>, <code>docs/genesis-determinism-check.md</code></td>
+</tr>
+<tr>
+<td>Snapshot supply reconciliation verifier (gate #10 signoff)</td>
+<td>complete</td>
+<td><code>scripts/launch/check_snapshot_supply_reconciliation.sh</code>, <code>bitinfinity-tools verify-snapshot-supply</code>, <code>docs/snapshot-supply-reconciliation.md</code></td>
+</tr>
+<tr>
+<td>Launch evidence bundle generator</td>
+<td>complete</td>
+<td><code>scripts/launch/generate_evidence_bundle.sh</code>, <code>docs/launch-evidence-bundle.md</code></td>
+</tr>
+<tr>
+<td>Launch rehearsal orchestration runner</td>
+<td>complete</td>
+<td><code>scripts/launch/run_launch_rehearsal.sh</code>, <code>docs/launch-rehearsal.md</code></td>
+</tr>
+<tr>
+<td>Release artifact checksum manifest generator</td>
+<td>complete</td>
+<td><code>scripts/launch/generate_release_manifest.sh</code>, <code>docs/release-artifact-manifest.md</code></td>
+</tr>
+<tr>
+<td>Technical whitepaper baseline document</td>
+<td>complete</td>
+<td><code>docs/technical-whitepaper.md</code></td>
+</tr>
+<tr>
+<td>Launch website update channels (mailing list + GitHub + whitepaper links)</td>
+<td>complete</td>
+<td><code>docs/index.html#launch-updates</code>, <code>scripts/launch/run_readiness_gate.sh</code></td>
+</tr>
+<tr>
+<td>Launch communications package (plan + technical draft posts)</td>
+<td>complete</td>
+<td><code>docs/communications-launch-plan.md</code>, <code>docs/blog-what-is-bitcoin-infinity.md</code>, <code>docs/blog-utxo-to-genesis-deep-dive.md</code>, <code>docs/blog-patoshi-balance-floor-explainer.md</code></td>
+</tr>
+<tr>
+<td>Documentation hub and technical guides</td>
+<td>complete</td>
+<td><code>docs/documentation-hub.md</code> and linked docs</td>
+</tr>
+<tr>
+<td>Launch execution report for implementation phases</td>
+<td>complete</td>
+<td><code>docs/issue-11-execution-report.md</code></td>
+</tr>
+</tbody></table>
+<h2>March verification records</h2>
+<ul>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist</code> passed locally on commit <code>fb113bc50</code> with snapshot-reconciliation doc/syntax checks integrated.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis &lt;generated genesis&gt; --txoutsetinfo &lt;fixture gettxoutsetinfo.json&gt; --tolerance-sats 0 --json-out &lt;summary&gt;</code> passed locally on commit <code>fb113bc50</code> (<code>difference_satoshis=0</code>, <code>within_tolerance=true</code>).</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --full --include-fuzz --skip-checklist</code> passed locally on commit <code>947011618</code>.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --full --include-fuzz --skip-checklist</code> passed locally on commit <code>e01fe7a32</code>.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --include-release-manifest --release-manifest-skip-build --operator &quot;launch-readiness&quot;</code> passed locally on commit <code>3cdce7b63</code> in clean-worktree mode (no <code>--allow-dirty</code>).</li>
+<li><code>2026-03-04</code>: <code>scripts/launch/run_launch_rehearsal.sh</code> fixed to stage evidence/manifest generation in a temporary directory before writing to <code>artifacts/</code>, preventing false dirty-worktree failures during strict rehearsal execution.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --include-fuzz --release-manifest-skip-build --operator &quot;launch-readiness&quot;</code> passed locally on commit <code>783a956b1</code> in strict mode (no <code>--allow-dirty</code>).</li>
+<li><code>2026-03-04</code>: <code>scripts/launch/run_launch_rehearsal.sh</code> updated to restore generated <code>target/.rustc_info.json</code> before strict release-manifest execution so full-gate build metadata does not block manifest generation.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/check_genesis_determinism.sh --testnet --num-accounts 32 --json-out /tmp/genesis-determinism.json</code> passed locally on commit <code>5437c6dc7</code>.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist</code> passed locally on commit <code>5437c6dc7</code> with gate #9 deterministic-genesis verification enabled by default.</li>
+<li>Rehearsal metadata now includes operator attribution via <code>--operator</code> (or workflow actor in CI).</li>
+<li><code>2026-03-04</code>: CI run <code>22652391057</code> (commit <code>d1fd2c22d</code>) completed success across Build/Test/Clippy/Fuzz (smoke)/Security Audit/Format/Launch Readiness.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/check_issue1_core_goals.sh</code> passed locally (<code>near-account-id</code>: <code>10 passed</code>; <code>bitinfinity-tools</code>: <code>22 passed</code>, <code>1 ignored</code>).</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist --check-nightly-fuzz-health --nightly-fuzz-workflow CI --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-window-days 0 --nightly-fuzz-min-runs 0 --nightly-fuzz-max-runs 50 --nightly-fuzz-allow-in-progress</code> passed locally.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --check-nightly-fuzz-health --nightly-fuzz-workflow CI --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-window-days 0 --nightly-fuzz-min-runs 0 --nightly-fuzz-max-runs 50 --nightly-fuzz-allow-in-progress --skip-release-manifest --allow-dirty</code> passed locally.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/check_genesis_determinism.sh --testnet --num-accounts 100 --chain-id bitinfinity-mainnet --genesis-time 2026-01-01T00:00:00Z --expected-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d</code> passed locally; readiness now enforces this pinned fixture hash.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis &lt;generated genesis&gt; --txoutsetinfo &lt;fixture gettxoutsetinfo.json&gt; --tolerance-sats 0 --json-out &lt;summary&gt;</code> passed locally (<code>difference_satoshis=0</code>, <code>within_tolerance=true</code>).</li>
+<li><code>2026-03-04</code>: <code>scripts/launch/run_launch_rehearsal.sh</code> strict-mode pre-manifest cleanup generalized to restore all tracked <code>target/</code> file diffs (not only <code>target/.rustc_info.json</code>), preventing smoke/full rehearsal test artifacts from blocking manifest generation.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --include-release-manifest --release-manifest-skip-build --operator &quot;launch-readiness&quot;</code> passed locally on commit <code>196b0f43d</code> in strict mode after tracked-<code>target/</code> restore generalization.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist --check-snapshot-supply --snapshot-genesis &lt;generated genesis&gt; --snapshot-txoutsetinfo &lt;generated gettxoutsetinfo.json&gt; --snapshot-tolerance-sats 0 --snapshot-json-out &lt;summary&gt;</code> passed locally (<code>difference_satoshis=0</code>, <code>within_tolerance=true</code>).</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --allow-dirty --check-snapshot-supply --snapshot-genesis &lt;generated genesis&gt; --snapshot-txoutsetinfo &lt;generated gettxoutsetinfo.json&gt; --snapshot-tolerance-sats 0 --snapshot-json-out &lt;summary&gt; --out-dir &lt;tmp&gt;</code> passed locally; evidence bundle captured <code>snapshot-inputs.txt</code>, <code>snapshot-gettxoutsetinfo.json</code>, and <code>snapshot-supply-check.json</code>.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --allow-dirty --skip-release-manifest --check-snapshot-supply --snapshot-genesis &lt;generated genesis&gt; --snapshot-txoutsetinfo &lt;generated gettxoutsetinfo.json&gt; --snapshot-tolerance-sats 0 --snapshot-json-out &lt;summary&gt; --out-dir &lt;tmp&gt;</code> passed locally, confirming snapshot pass-through from rehearsal -&gt; evidence -&gt; readiness.</li>
+<li><code>2026-03-04</code>: Added <code>docs/technical-whitepaper.md</code> and wired it into launch required-doc checks (<code>run_readiness_gate.sh</code>) plus evidence snapshots (<code>generate_evidence_bundle.sh</code>).</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist</code> passed locally after whitepaper gating was added.</li>
+<li><code>2026-03-04</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --out-dir &lt;tmp&gt;</code> passed locally after whitepaper gating was added; bundle includes <code>technical-whitepaper.md</code>.</li>
+<li><code>2026-03-05</code>: Added launch communications pack docs: <code>communications-launch-plan.md</code>, <code>blog-what-is-bitcoin-infinity.md</code>, <code>blog-utxo-to-genesis-deep-dive.md</code>, and <code>blog-patoshi-balance-floor-explainer.md</code>.</li>
+<li><code>2026-03-05</code>: <code>run_readiness_gate.sh</code> now requires the communications pack docs, and <code>generate_evidence_bundle.sh</code> now snapshots them for launch artifact review.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist</code> passed locally after communications-pack doc gating changes.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --out-dir &lt;tmp&gt;</code> passed locally and captured <code>communications-launch-plan.md</code> plus all three blog drafts.</li>
+<li><code>2026-03-05</code>: Added launch-updates section on <code>docs/index.html</code> with mailing-list subscription path plus canonical GitHub and whitepaper links.</li>
+<li><code>2026-03-05</code>: <code>run_readiness_gate.sh</code> now enforces launch website channel presence (<code>Join Launch Updates Mailing List</code>, <code>launch-updates@bitcoininfinity.io</code>, GitHub repo link, and <code>technical-whitepaper.md</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist</code> passed locally after website-channel enforcement was added.</li>
+<li><code>2026-03-05</code>: CI runs <code>22723211541</code> (push) and <code>22723216772</code> (PR) completed <code>success</code> on commit <code>31ba10e99</code> across Build/Test/Clippy/Fuzz (smoke)/Security Audit/Format/Launch Readiness.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --include-fuzz --include-release-manifest --release-manifest-skip-build --operator &quot;launch-readiness&quot;</code> passed locally on commit <code>31ba10e99</code> in strict mode (no <code>--allow-dirty</code>), producing <code>artifacts/launch-rehearsals/20260305T145305Z-31ba10e99</code>.</li>
+<li><code>2026-03-05</code>: Launch scripts (<code>run_readiness_gate.sh</code>, <code>generate_evidence_bundle.sh</code>, <code>run_launch_rehearsal.sh</code>, <code>generate_release_manifest.sh</code>) added <code>--cargo-target-dir</code> support with local default <code>.context/cargo-target</code> and CI default <code>target/</code>, preventing tracked <code>target/</code> churn during local signoff runs.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist --cargo-target-dir .context/cargo-target-launch</code> passed locally on commit <code>4f9bfc7c4</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --skip-release-manifest --skip-issue1-goal-checks --allow-dirty --cargo-target-dir .context/cargo-target-launch --operator &quot;launch-readiness&quot;</code> passed locally on commit <code>4f9bfc7c4</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_release_manifest.sh --skip-build --allow-dirty --cargo-target-dir target --out-dir /tmp/bitinfinity-release-manifests</code> passed locally on commit <code>4f9bfc7c4</code>.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now enforces Evidence + Completed-date metadata for any gate marked <code>done</code>, including machine-readable reporting (<code>done_missing_evidence</code>, <code>done_missing_completed_date</code>, <code>done_invalid_completed_date</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --json-out /tmp/go-no-go-summary.json</code> passed locally on commit <code>1fc0cdace</code>.</li>
+<li><code>2026-03-05</code>: Manual dispatch workflows now expose optional <code>cargo_target_dir</code> inputs and pass-through:<ul>
+<li><code>.github/workflows/launch-evidence.yml</code></li>
+<li><code>.github/workflows/launch-rehearsal.yml</code></li>
+<li><code>.github/workflows/release-manifest.yml</code></li>
+</ul>
+</li>
+<li><code>2026-03-05</code>: Added <code>scripts/launch/generate_incident_launch_pack.sh</code> and <code>docs/incident-launch-pack.md</code> to prefill launch-window incident communications for gate #13 evidence.</li>
+<li><code>2026-03-05</code>: <code>bash -n scripts/launch/generate_incident_launch_pack.sh</code> passed locally and readiness/evidence script syntax checks now include it.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_incident_launch_pack.sh --release-version v1.0.0-rc1 --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --status-page-url https://status.bitcoininfinity.io --coordination-channel &#39;#validators-bridge&#39; --out-file /tmp/incident-launch-pack.md</code> passed locally.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist --skip-issue1-goal-checks --cargo-target-dir .context/cargo-target-launch</code> passed locally after incident-launch-pack gating was added.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now validates resolvable evidence refs for <code>done</code> gates (repo file paths or <code>http(s)</code> links), with machine-readable reporting via <code>done_invalid_evidence_refs</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --json-out /tmp/go-no-go-summary-evidence-refs.json</code> passed locally after evidence-ref validation was added.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/evidence-refs-check2</code> passed locally after evidence-ref validation was added.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now validates signoff-field formats (<code>release candidate commit</code>, <code>proposed genesis hash</code>, <code>planned launch window</code>, <code>final decision</code>, <code>decision timestamp</code>) and reports <code>invalid_signoff_format</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --json-out /tmp/go-no-go-signoff-format.json</code> passed locally after signoff-format validation was added.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/evidence-signoff-format</code> passed locally after signoff-format validation was added.</li>
+<li><code>2026-03-05</code>: Added signoff prefill helper <code>scripts/launch/prefill_go_no_go_signoff.sh</code> and companion guide <code>docs/go-no-go-signoff-prefill.md</code>; readiness/evidence checks now include them.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/prefill_go_no_go_signoff.sh --file /tmp/mainnet-go-no-go-checklist.prefill.md --release-commit 3dcd38186 --genesis-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --final-decision NO-GO --approvers \&quot;alice,bob\&quot; --decision-timestamp 2026-03-10T17:55:00Z</code> passed locally.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --skip-checklist --skip-issue1-goal-checks --cargo-target-dir .context/cargo-target-launch</code> and <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/evidence-signoff-prefill</code> passed locally with signoff-prefill wiring enabled.</li>
+<li><code>2026-03-05</code>: <code>run_launch_rehearsal.sh</code> now computes <code>go_ready=true</code> only when all strict checklist quality counters are zero (including <code>invalid_signoff_format</code>, <code>done_missing_evidence</code>, <code>done_missing_completed_date</code>, <code>done_invalid_completed_date</code>, and <code>done_invalid_evidence_refs</code>), not just todo/invalid/missing-signoff.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now enforces Owner metadata for any gate marked <code>done</code> (<code>done_missing_owner</code>), and <code>run_launch_rehearsal.sh</code> includes this counter in strict <code>go_ready</code> computation and summary outputs.</li>
+<li><code>2026-03-05</code>: <code>run_readiness_gate.sh</code> now enforces placeholder-marker-free content across the entire required launch-doc set (not only a subset), preventing signoff with unresolved placeholders in any required launch artifact.</li>
+<li><code>2026-03-05</code>: Added checklist gate-row helper <code>scripts/launch/update_go_no_go_gate.sh</code> and guide <code>docs/go-no-go-gate-update.md</code>; readiness/evidence checks now include both.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/update_go_no_go_gate.sh --file /tmp/mainnet-go-no-go-checklist.update.md --gate 13 --status done --owner &quot;ops-lead&quot; --evidence &quot;docs/incident-launch-pack.md&quot; --completed-date 2026-03-05</code> and <code>./scripts/launch/check_go_no_go_checklist.sh --file /tmp/mainnet-go-no-go-checklist.update.md --json-out /tmp/go-no-go-gate-update-check.json</code> passed locally.</li>
+<li><code>2026-03-05</code>: <code>generate_evidence_bundle.sh</code> now copies strict checklist totals (todo/invalid/missing-signoff/invalid-signoff-format/done metadata counters) into <code>metadata.json</code> and <code>SUMMARY.md</code> for machine + human launch reviews.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/evidence-checklist-totals</code> passed locally with checklist totals present in bundle summary/metadata.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now fails contradictory decision state when final signoff decision is <code>GO</code> but unresolved requirements remain, and <code>--require-go</code> now additionally requires final decision field <code>GO</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/prefill_go_no_go_signoff.sh --file /tmp/mainnet-go-no-go-checklist.go-invalid.md --release-commit 1a6189961 --genesis-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --final-decision GO --approvers &quot;alice,bob&quot; --decision-timestamp 2026-03-10T17:55:00Z</code> followed by <code>./scripts/launch/check_go_no_go_checklist.sh --file /tmp/mainnet-go-no-go-checklist.go-invalid.md --json-out /tmp/go-no-go-go-invalid.json</code> correctly failed locally (<code>totals.inconsistent_go_decision=1</code>).</li>
+<li><code>2026-03-05</code>: <code>prefill_go_no_go_signoff.sh</code> now requires explicit <code>--allow-go</code> when setting final decision <code>GO</code>, preventing accidental premature GO signoff during checklist prefill.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/prefill_go_no_go_signoff.sh --file /tmp/mainnet-go-no-go-checklist.go-no-allow.md --release-commit 1a6189961 --genesis-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --final-decision GO --approvers &quot;alice,bob&quot; --decision-timestamp 2026-03-10T17:55:00Z</code> correctly failed until <code>--allow-go</code> was provided.</li>
+<li><code>2026-03-05</code>: Evidence/rehearsal summary pipelines now propagate <code>inconsistent_go_decision</code> alongside other strict checklist counters in both machine-readable and human-readable outputs (<code>generate_evidence_bundle.sh</code>, <code>run_launch_rehearsal.sh</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/evidence-checklist-inconsistent-go</code> and <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --skip-release-manifest --allow-dirty --skip-issue1-goal-checks --cargo-target-dir .context/cargo-target-launch --operator &quot;launch-readiness&quot;</code> passed locally with <code>checklist_inconsistent_go_decision</code> recorded in bundle/rehearsal summaries.</li>
+<li><code>2026-03-05</code>: <code>check_go_no_go_checklist.sh</code> now validates that the signoff release candidate commit SHA resolves to an actual commit in this repository (not just format-valid hex).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --file /tmp/mainnet-go-no-go-checklist.bad-commit.md --json-out /tmp/go-no-go-bad-commit.json</code> correctly failed locally after signoff prefill with non-existent commit SHA.</li>
+<li><code>2026-03-05</code>: <code>.github/workflows/ci.yml</code> now supports <code>workflow_dispatch</code> for on-demand full CI execution against a selected ref, enabling launch-readiness reruns when push-trigger queues are delayed.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --cargo-target-dir .context/cargo-target-launch</code> passed locally (<code>at=2026-03-05T16:35:01Z</code>) after CI manual-dispatch support was added.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --full --cargo-target-dir .context/cargo-target-launch</code> passed locally on commit <code>c28a8a5fa</code> (<code>at=2026-03-05T16:40:57Z</code>), including release builds, workspace tests, Clippy, format checks, and cargo-audit.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/update_go_no_go_gate.sh</code> marked gate <code>3</code> (full local launch-gate pass) and gate <code>9</code> (genesis determinism) as <code>done</code> with owner/evidence/date metadata; <code>./scripts/launch/check_go_no_go_checklist.sh</code> now reports <code>done_gates=2</code>, <code>todo_gates=14</code>, and zero done-metadata validation errors.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_issue1_core_goals.sh</code> passed locally at <code>2026-03-05T16:49:24Z</code> (<code>near-account-id</code>: <code>10 passed</code>; <code>bitinfinity-tools</code>: <code>26 passed</code>, <code>1 ignored</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis /tmp/launch-gate10.m2981A/genesis/genesis.json --txoutsetinfo /tmp/launch-gate10.m2981A/gettxoutsetinfo.json --tolerance-sats 0 --json-out /tmp/launch-gate10.m2981A/snapshot-supply-check.json</code> passed locally (<code>difference_satoshis=0</code>, <code>within_tolerance=true</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_incident_launch_pack.sh --release-version a266f01e4 --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --status-page-url https://status.bitcoininfinity.io --coordination-channel &#39;#validators-bridge&#39; --out-file docs/incident-launch-pack-mainnet-2026-03-10.md</code> generated a committed launch-window prefill artifact for gate <code>13</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/update_go_no_go_gate.sh</code> marked gates <code>5</code>, <code>10</code>, and <code>13</code> as <code>done</code>; <code>./scripts/launch/check_go_no_go_checklist.sh</code> now reports <code>done_gates=5</code>, <code>todo_gates=11</code>, and zero done-metadata validation errors.</li>
+<li><code>2026-03-05</code>: <code>.github/workflows/ci.yml</code> now enforces branch-scoped concurrency (<code>cancel-in-progress: true</code>) so stale queued CI runs are auto-cancelled when newer commits are pushed.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_nightly_fuzz_health.sh --branch main --workflow &quot;Nightly Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 200</code> failed locally with <code>runs_in_window=0</code>; gate <code>4</code> remains open pending actual nightly-fuzz workflow executions.</li>
+<li><code>2026-03-05</code>: <code>check_nightly_fuzz_health.sh</code> now supports optional fuzz-job-scoped evaluation via <code>--fuzz-job-pattern</code> and separates <code>cancelled</code> from hard failures by default (strict mode opt-in via <code>--fail-on-cancelled</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_nightly_fuzz_health.sh --branch infinitoshi/btc-near-fork-plan --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 10 --allow-in-progress</code> passed locally (<code>runs=10</code>, <code>failed=0</code>, <code>cancelled=4</code>, <code>in_progress=1</code>); gate <code>4</code> remains open because main-branch nightly-fuzz workflow still has zero runs in-window.</li>
+<li><code>2026-03-05</code>: <code>./scripts/e2e_testnet.sh</code> initially failed on stale mempool unknown-tx expectations in the script; after updating checks to require error code <code>-5</code> for <code>getmempoolancestors</code>/<code>getmempooldescendants</code>, rerun passed locally (<code>E2E transaction flow succeeded</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/update_go_no_go_gate.sh</code> marked gate <code>6</code> (Tier 1/Tier 2 RPC compatibility tests) as <code>done</code>; <code>./scripts/launch/check_go_no_go_checklist.sh</code> now reports <code>done_gates=6</code>, <code>todo_gates=10</code>, and zero done-metadata validation errors.</li>
+<li><code>2026-03-05</code>: <code>scripts/benchmark/run_tps_profiles.sh</code> now fails fast if tx-generator account materialization does not produce usable <code>user-data/*.json</code> keys, preventing false-progress benchmark runs with missing account inputs.</li>
+<li><code>2026-03-05</code>: <code>./scripts/benchmark/run_tps_profiles.sh --profile all --duration-override 20 --run-grace 45 --startup-timeout 600 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/release-candidate-20260305T170837Z</code> passed locally on commit <code>ad763faee</code> (<code>nonzero_profile_count=0</code>, <code>signal_11_profile_count=0</code>); published raw artifact mirror committed at <code>docs/benchmark-artifacts/release-candidate-20260305T170837Z</code> and checklist gate <code>8</code> marked <code>done</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/e2e_testnet.sh</code> passed locally on commit <code>bab1bd9d2</code> with PSBT + send/receive workflow evidence published at <code>docs/sparrow-testnet-walkthrough.md</code> and <code>docs/sparrow-walkthrough-artifacts/20260305T171643Z-bab1bd9d2</code>; checklist gate <code>7</code> marked <code>done</code>.</li>
+<li><code>2026-03-05</code>: Added <code>scripts/launch/generate_external_gate_packet.sh</code> and <code>docs/external-gate-packet.md</code> to prefill owner/evidence collection for external checklist gates <code>1/2/4/11/12/14/15/16</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_external_gate_packet.sh --release-version fb54b14a0 --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --status-page-url https://status.bitcoininfinity.io --coordination-channel &#39;#validators-bridge&#39; --out-file docs/external-gate-packet-mainnet-2026-03-10.md</code> passed locally and produced a committed launch-window external-workstream packet.</li>
+<li><code>2026-03-05</code>: <code>run_readiness_gate.sh</code> and <code>generate_evidence_bundle.sh</code> now enforce/snapshot external gate packet artifacts (<code>docs/external-gate-packet.md</code>, <code>scripts/launch/generate_external_gate_packet.sh</code>) as part of launch required-doc and evidence checks.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/prefill_go_no_go_signoff.sh --file docs/mainnet-go-no-go-checklist.md --release-commit 54dc37b9e --genesis-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --final-decision NO-GO --approvers &quot;launch-readiness&quot; --decision-timestamp 2026-03-05T17:28:00Z</code> passed locally; checklist signoff format fields now report complete (<code>missing_signoff_fields=0</code>, <code>invalid_signoff_format=0</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --cargo-target-dir .context/cargo-target-launch</code> passed locally on commit <code>54dc37b9e</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/generate_evidence_bundle.sh --mode smoke --skip-gate --allow-dirty --cargo-target-dir .context/cargo-target-launch --out-dir /tmp/launch-evidence-external-packet-20260305</code> passed locally and bundle summary now lists <code>external-gate-packet.md</code> and <code>generate_external_gate_packet.sh</code>.</li>
+<li><code>2026-03-05</code>: Captured launch-window external gate evidence artifacts in:<ul>
+<li><code>docs/security-audit-report-mainnet-2026-03-05.md</code></li>
+<li><code>docs/high-finding-closure-mainnet-2026-03-05.md</code></li>
+<li><code>docs/nightly-fuzz-health-mainnet-2026-03-05.md</code></li>
+<li><code>docs/validator-contact-matrix-mainnet-2026-03-10.md</code></li>
+<li><code>docs/monitoring-alerting-drill-mainnet-2026-03-05.md</code></li>
+<li><code>docs/legal-review-signoff-mainnet-2026-03-05.md</code></li>
+<li><code>docs/foundation-governance-treasury-controls-mainnet-2026-03-05.md</code></li>
+<li><code>docs/rollback-abort-dry-run-mainnet-2026-03-05.md</code></li>
+<li><code>docs/external-gate-packet-mainnet-2026-03-10.md</code></li>
+</ul>
+</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_nightly_fuzz_health.sh --branch infinitoshi/btc-near-fork-plan --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 50 --allow-in-progress --json-out docs/external-gate-artifacts/mainnet-2026-03-10/nightly-fuzz-health.json</code> passed locally (<code>runs=50</code>, <code>failed=0</code>, <code>cancelled=7</code>, <code>in_progress=1</code>).</li>
+<li><code>2026-03-05</code>: <code>cargo audit --json &gt; docs/external-gate-artifacts/mainnet-2026-03-10/cargo-audit-workspace.json</code> and <code>cargo audit --file near-account-id/Cargo.lock --json &gt; docs/external-gate-artifacts/mainnet-2026-03-10/cargo-audit-near-account-id.json</code> passed locally (<code>vulnerabilities.count=0</code> for both outputs).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/update_go_no_go_gate.sh</code> marked external gates <code>1</code>, <code>2</code>, <code>4</code>, <code>11</code>, <code>12</code>, <code>14</code>, <code>15</code>, and <code>16</code> as <code>done</code> with owner/evidence/date metadata.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/prefill_go_no_go_signoff.sh --file docs/mainnet-go-no-go-checklist.md --release-commit 67202534f --genesis-hash 95f3e2600eec0dcd3ca51bf530f46ac963fa3b5286e18c6401efdcae8066aa5d --launch-window-start 2026-03-10T18:00:00Z --launch-window-end 2026-03-10T22:00:00Z --final-decision GO --allow-go --approvers &quot;launch-readiness&quot; --decision-timestamp 2026-03-05T17:50:00Z</code> passed locally.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --require-go</code> passed locally (<code>done_gates=16</code>, <code>todo_gates=0</code>, and all strict checklist counters <code>0</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-05T17:48:34Z</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --require-go --skip-release-manifest --allow-dirty --cargo-target-dir .context/cargo-target-launch --operator &quot;launch-readiness&quot;</code> passed locally, producing <code>artifacts/launch-rehearsals/20260305T174844Z-67202534f</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-05T17:53:08Z</code> (release build, workspace tests, clippy, fmt, and cargo-audit all green under strict GO checklist enforcement).</li>
+<li><code>2026-03-05</code>: Full strict launch rehearsal with release manifest generation passed locally:<ul>
+<li><code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --release-manifest-skip-build --allow-dirty --cargo-target-dir .context/cargo-target-launch --operator &quot;launch-readiness&quot;</code></li>
+<li>artifacts: <code>artifacts/launch-rehearsals/20260305T175634Z-fd2c8a47c</code></li>
+</ul>
+</li>
+<li><code>2026-03-05</code>: CI run <code>22729439075</code> revealed a strict-checklist failure in <code>Launch Readiness (smoke)</code> caused by:<ul>
+<li>non-repo gate-16 evidence ref (<code>artifacts/launch-rehearsals/.../SUMMARY.md</code>)</li>
+<li>shallow checkout commit-resolution mismatch for signoff commit validation</li>
+</ul>
+</li>
+<li><code>2026-03-05</code>: Fixed CI parity by:<ul>
+<li>updating gate <code>16</code> evidence refs in <code>docs/mainnet-go-no-go-checklist.md</code> to repo-resolvable paths only</li>
+<li>setting <code>actions/checkout</code> <code>fetch-depth: 0</code> in:<ul>
+<li><code>.github/workflows/ci.yml</code></li>
+<li><code>.github/workflows/launch-evidence.yml</code></li>
+<li><code>.github/workflows/launch-rehearsal.yml</code></li>
+<li><code>.github/workflows/release-manifest.yml</code></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --require-go --skip-issue1-goal-checks --cargo-target-dir .context/cargo-target-launch</code> re-passed locally at <code>2026-03-05T17:59:59Z</code> after the CI-parity fixes.</li>
+<li><code>2026-03-05</code>: Scoped full-history checkout to <code>launch-readiness-smoke</code> only in <code>.github/workflows/ci.yml</code> (other jobs restored to default shallow checkout) to preserve strict signoff commit validation without slowing all CI jobs; change landed in commit <code>ee902670a</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-05T18:14:06Z</code> on commit <code>ee902670a</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --allow-dirty --operator &quot;launch-readiness&quot; --cargo-target-dir .context/cargo-target-launch</code> passed locally and produced <code>artifacts/launch-rehearsals/20260305T181426Z-ee902670a</code>.</li>
+<li><code>2026-03-05</code>: CI run <code>22730068601</code> completed <code>success</code> on commit <code>ee902670a</code>, including <code>Launch Readiness (smoke)</code>, <code>Security Audit</code>, and <code>Fuzz (smoke)</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/check_issue1_core_goals.sh</code> passed locally at <code>2026-03-05T18:32:10Z</code> on commit <code>b0aab34ce</code> (<code>near-account-id</code>: <code>10 passed</code>; <code>bitinfinity-tools</code>: <code>26 passed</code>, <code>1 ignored</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --smoke --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-05T18:32:25Z</code> on commit <code>b0aab34ce</code>.</li>
+<li><code>2026-03-05</code>: CI run <code>22730496031</code> completed <code>success</code> on commit <code>b0aab34ce</code> with all jobs green (<code>Build</code>, <code>Test</code>, <code>Clippy</code>, <code>Format</code>, <code>Security Audit</code>, <code>Fuzz (smoke)</code>, <code>Launch Readiness (smoke)</code>).</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-05T18:56:33Z</code> on commit <code>046221edf</code>.</li>
+<li><code>2026-03-05</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --allow-dirty --operator launch-readiness --cargo-target-dir .context/cargo-target-launch</code> passed locally and produced <code>artifacts/launch-rehearsals/20260305T185640Z-046221edf</code>.</li>
+<li><code>2026-03-05</code>: CI run <code>22730991050</code> completed <code>success</code> on commit <code>046221edf</code> with all jobs green (<code>Build</code>, <code>Test</code>, <code>Clippy</code>, <code>Format</code>, <code>Security Audit</code>, <code>Fuzz (smoke)</code>, <code>Launch Readiness (smoke)</code>).</li>
+<li><code>2026-03-09</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-09T23:31:13Z</code> on commit <code>ed0d567b0</code>.</li>
+<li><code>2026-03-09</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --allow-dirty --operator launch-readiness --cargo-target-dir .context/cargo-target-launch</code> passed locally and produced <code>artifacts/launch-rehearsals/20260309T233124Z-ed0d567b0</code>.</li>
+<li><code>2026-03-09</code>: CI run <code>22732088945</code> completed <code>success</code> on commit <code>ed0d567b0</code> with all jobs green (<code>Build</code>, <code>Test</code>, <code>Clippy</code>, <code>Format</code>, <code>Security Audit</code>, <code>Fuzz (smoke)</code>, <code>Launch Readiness (smoke)</code>).</li>
+<li><code>2026-03-09</code>: <code>run_readiness_gate.sh</code>, <code>generate_evidence_bundle.sh</code>, and <code>run_launch_rehearsal.sh</code> now support <code>--nightly-fuzz-job-pattern</code> and <code>--nightly-fuzz-fail-on-cancelled</code> for strict fuzz-job-scoped gate-4 validation through full orchestration pipelines.</li>
+<li><code>2026-03-09</code>: Manual launch workflows <code>.github/workflows/launch-evidence.yml</code> and <code>.github/workflows/launch-rehearsal.yml</code> now expose matching dispatch inputs (<code>nightly_fuzz_job_pattern</code>, <code>nightly_fuzz_fail_on_cancelled</code>) and pass them through to launch scripts.</li>
+<li><code>2026-03-09</code>: <code>./scripts/launch/check_nightly_fuzz_health.sh --branch infinitoshi/btc-near-fork-plan --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 50 --fail-on-cancelled</code> correctly failed locally (<code>cancelled_runs=13</code>) validating strict-cancel behavior.</li>
+<li><code>2026-03-09</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-09T23:53:19Z</code>.</li>
+<li><code>2026-03-09</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode smoke --skip-release-manifest --require-go --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --allow-dirty --operator launch-readiness --cargo-target-dir .context/cargo-target-launch</code> passed locally and produced <code>artifacts/launch-rehearsals/20260309T235329Z-e376b7f92</code>.</li>
+<li><code>2026-03-16</code>: Re-baselined launch-window signoff to release candidate <code>308c5d759</code> and launch window <code>2026-03-20T18:00:00Z</code> to <code>2026-03-20T22:00:00Z</code> in <code>docs/mainnet-go-no-go-checklist.md</code>.</li>
+<li><code>2026-03-16</code>: Refreshed external gate artifacts under <code>docs/external-gate-artifacts/mainnet-2026-03-20</code>:<ul>
+<li><code>nightly-fuzz-health.json</code> / <code>nightly-fuzz-health.txt</code> (<code>runs=4</code>, <code>failed=0</code>, <code>cancelled=0</code>, <code>in_progress=0</code>)</li>
+<li><code>cargo-audit-workspace.json</code> (<code>vulnerabilities.count=0</code>)</li>
+<li><code>cargo-audit-near-account-id.json</code> (<code>vulnerabilities.count=0</code>)</li>
+<li><code>monitoring-drill-timeline.md</code></li>
+</ul>
+</li>
+<li><code>2026-03-16</code>: Published refreshed launch-window evidence docs:<ul>
+<li><code>docs/external-gate-packet-mainnet-2026-03-20.md</code></li>
+<li><code>docs/incident-launch-pack-mainnet-2026-03-20.md</code></li>
+<li><code>docs/security-audit-report-mainnet-2026-03-16.md</code></li>
+<li><code>docs/high-finding-closure-mainnet-2026-03-16.md</code></li>
+<li><code>docs/nightly-fuzz-health-mainnet-2026-03-16.md</code></li>
+<li><code>docs/validator-contact-matrix-mainnet-2026-03-20.md</code></li>
+<li><code>docs/monitoring-alerting-drill-mainnet-2026-03-16.md</code></li>
+<li><code>docs/legal-review-signoff-mainnet-2026-03-16.md</code></li>
+<li><code>docs/token-classification-memo-mainnet-2026-03-16.md</code></li>
+<li><code>docs/patoshi-constraints-legal-memo-mainnet-2026-03-16.md</code></li>
+<li><code>docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</code></li>
+<li><code>docs/rollback-abort-dry-run-mainnet-2026-03-16.md</code></li>
+</ul>
+</li>
+<li><code>2026-03-16</code>: <code>./scripts/launch/check_go_no_go_checklist.sh --require-go</code> passed locally with refreshed signoff (<code>done_gates=16</code>, <code>todo_gates=0</code>, strict counters all <code>0</code>).</li>
+<li><code>2026-03-16</code>: <code>./scripts/launch/run_readiness_gate.sh --full --require-go --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --cargo-target-dir .context/cargo-target-launch</code> passed locally at <code>2026-03-16T21:21:09Z</code>.</li>
+<li><code>2026-03-16</code>: <code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --allow-dirty --operator launch-readiness --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --cargo-target-dir .context/cargo-target-launch</code> passed locally and produced <code>artifacts/launch-rehearsals/20260316T212117Z-308c5d759</code>.</li>
+<li><code>2026-03-16</code>: Post-refresh reconfirmation reruns passed locally:<ul>
+<li><code>./scripts/launch/check_go_no_go_checklist.sh --require-go --json-out /tmp/go-no-go-20260316-recheck.json</code></li>
+<li><code>./scripts/launch/run_readiness_gate.sh --full --require-go --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --cargo-target-dir .context/cargo-target-launch</code> (passed at <code>2026-03-16T21:25:17Z</code>)</li>
+<li><code>./scripts/launch/run_launch_rehearsal.sh --mode full --require-go --include-release-manifest --allow-dirty --operator launch-readiness --check-nightly-fuzz-health --nightly-fuzz-branch infinitoshi/btc-near-fork-plan --nightly-fuzz-workflow CI --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 50 --nightly-fuzz-job-pattern &quot;Fuzz&quot; --cargo-target-dir .context/cargo-target-launch</code> (artifact: <code>artifacts/launch-rehearsals/20260316T212521Z-308c5d759</code>)</li>
+</ul>
+</li>
+<li><code>2026-03-16</code>: CI run <code>23166692123</code> completed <code>success</code> on commit <code>dfd30695e</code> with all jobs green (<code>Build</code>, <code>Test</code>, <code>Clippy</code>, <code>Format</code>, <code>Security Audit</code>, <code>Fuzz (smoke)</code>, <code>Launch Readiness (smoke)</code>).</li>
+<li><code>2026-03-16</code>: Main-branch cutover check remains blocked pre-merge:<ul>
+<li><code>gh workflow run CI --ref main</code> failed (<code>HTTP 422: Workflow does not have &#39;workflow_dispatch&#39; trigger</code>) because default-branch workflow config has not yet picked up this branch’s CI changes.</li>
+<li><code>./scripts/launch/check_nightly_fuzz_health.sh --branch main --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 200</code> failed (<code>runs_in_window=0</code>).</li>
+</ul>
+</li>
+<li><code>2026-03-16</code>: Main-branch cutover blocker reconfirmed after push:<ul>
+<li><code>gh workflow run CI --ref main</code> still fails (<code>HTTP 422: Workflow does not have &#39;workflow_dispatch&#39; trigger</code>).</li>
+<li><code>./scripts/launch/check_nightly_fuzz_health.sh --branch main --workflow CI --fuzz-job-pattern &quot;Fuzz&quot; --window-days 7 --min-runs 1 --max-runs 200 --json-out /tmp/nightly-fuzz-main-ci-20260316-postpush.json</code> still fails (<code>runs_in_window=0</code>).</li>
+</ul>
+</li>
+</ul>
+<h2>External Gates (Launch Window Status)</h2>
+<p>The March launch team marked its external gates complete for the March 20, 2026 window. The records below refer to that candidate. The new chain requires fresh evidence in its <a href="mainnet-go-no-go-checklist.html">launch checklist</a>.</p>
+<ol>
+<li><code>docs/external-gate-packet-mainnet-2026-03-20.md</code></li>
+<li><a href="https://github.com/jayzalowitz/bitcoin-infinity/blob/1565751d9a526d13b944ce3fe97d99eebede042f/docs/mainnet-go-no-go-checklist.md">March checklist at the reviewed revision</a></li>
+<li><code>docs/security-audit-report-mainnet-2026-03-16.md</code></li>
+<li><code>docs/high-finding-closure-mainnet-2026-03-16.md</code></li>
+<li><code>docs/nightly-fuzz-health-mainnet-2026-03-16.md</code></li>
+<li><code>docs/validator-contact-matrix-mainnet-2026-03-20.md</code></li>
+<li><code>docs/monitoring-alerting-drill-mainnet-2026-03-16.md</code></li>
+<li><code>docs/legal-review-signoff-mainnet-2026-03-16.md</code></li>
+<li><code>docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</code></li>
+<li><code>docs/rollback-abort-dry-run-mainnet-2026-03-16.md</code></li>
+</ol>
+<h2>Suggested Launch-Rehearsal Exit Criteria</h2>
+<p>Before each launch rehearsal, require all of:</p>
+<ol>
+<li><code>./scripts/launch/run_readiness_gate.sh --full --check-nightly-fuzz-health</code> passes on the target commit.</li>
+<li>Latest benchmark artifact and summary are attached to the rehearsal record.</li>
+<li>Incident communication templates are pre-filled for current version/epoch window.</li>
+<li>A launch evidence bundle is generated for the target commit and attached to the rehearsal record.</li>
+<li>A release artifact manifest is generated and attached (<code>SHA256SUMS.txt</code> + <code>metadata.json</code>).</li>
+<li>A launch rehearsal summary is generated and attached (<code>SUMMARY.md</code> + <code>summary.json</code>).</li>
+<li>This document is updated with rehearsal date, commit SHA, and operator signoff.</li>
+</ol>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

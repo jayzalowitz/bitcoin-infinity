@@ -507,4 +507,206 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "tom.near");
     }
+
+    #[test]
+    fn test_validate_error_kinds() {
+        assert!(AccountId::validate("alice.near").is_ok());
+        assert!(AccountId::validate("near").is_ok());
+
+        assert!(matches!(
+            AccountId::validate("a"),
+            Err(err) if *err.kind() == ParseErrorKind::TooShort
+        ));
+        assert!(matches!(
+            AccountId::validate(&"a".repeat(65)),
+            Err(err) if *err.kind() == ParseErrorKind::TooLong
+        ));
+        assert!(matches!(
+            AccountId::validate("Alice"),
+            Err(err) if *err.kind() == ParseErrorKind::InvalidChar
+        ));
+        assert!(matches!(
+            AccountId::validate("a..b"),
+            Err(err) if *err.kind() == ParseErrorKind::RedundantSeparator
+        ));
+        assert!(matches!(
+            AccountId::validate("-ab"),
+            Err(err) if *err.kind() == ParseErrorKind::RedundantSeparator
+        ));
+        assert!(matches!(
+            AccountId::validate("ab-"),
+            Err(err) if *err.kind() == ParseErrorKind::RedundantSeparator
+        ));
+    }
+
+    #[test]
+    fn test_try_from_variants() {
+        let boxed: Box<str> = "alice.near".to_owned().into_boxed_str();
+        let ok = AccountId::try_from(boxed).unwrap();
+        assert_eq!(ok.as_str(), "alice.near");
+
+        let bad_boxed: Box<str> = "a".to_owned().into_boxed_str();
+        assert!(AccountId::try_from(bad_boxed).is_err());
+
+        let ok = AccountId::try_from("alice.near").unwrap();
+        assert_eq!(ok.as_str(), "alice.near");
+
+        let bad: Result<AccountId, ParseAccountError> = AccountId::try_from("a");
+        assert_eq!(bad.unwrap_err().kind, ParseErrorKind::TooShort);
+
+        let bad_string: Result<AccountId, ParseAccountError> =
+            AccountId::try_from(String::from("a..b"));
+        assert_eq!(
+            bad_string.unwrap_err().kind,
+            ParseErrorKind::RedundantSeparator
+        );
+    }
+
+    #[test]
+    fn test_display_and_conversions() {
+        use std::borrow::Borrow;
+
+        let id: AccountId = "alice.near".parse().unwrap();
+        assert_eq!(format!("{id}"), "alice.near");
+
+        let as_string: String = id.clone().into();
+        assert_eq!(as_string, "alice.near");
+
+        let as_boxed: Box<str> = id.clone().into();
+        assert_eq!(&*as_boxed, "alice.near");
+
+        let cloned: AccountId = AccountId::from(&id);
+        assert_eq!(cloned, id);
+
+        let borrowed: &AccountIdRef = <AccountId as Borrow<AccountIdRef>>::borrow(&id);
+        assert_eq!(borrowed.as_str(), "alice.near");
+    }
+
+    #[test]
+    fn test_cow_conversions() {
+        let id: AccountId = "alice.near".parse().unwrap();
+        let owned: Cow<AccountIdRef> = Cow::from(id.clone());
+        assert!(matches!(owned, Cow::Owned(_)));
+        let owned_back: AccountId = AccountId::from(owned);
+        assert_eq!(owned_back, id);
+
+        let borrowed: Cow<AccountIdRef> = Cow::from(&id);
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        let borrowed_back: AccountId = AccountId::from(borrowed);
+        assert_eq!(borrowed_back, id);
+    }
+
+    #[test]
+    fn test_partial_eq_and_ord_with_account_id_ref() {
+        let id: AccountId = "alice.near".parse().unwrap();
+        let other: AccountId = "bob.near".parse().unwrap();
+        let r: &AccountIdRef = AccountIdRef::new("alice.near").unwrap();
+        let other_r: &AccountIdRef = AccountIdRef::new("bob.near").unwrap();
+        let s_owned = String::from("alice.near");
+        let s_other = String::from("bob.near");
+        let t: &str = "alice.near";
+        let t_other: &str = "bob.near";
+
+        assert!(<AccountIdRef as PartialEq<AccountId>>::eq(r, &id));
+        assert!(!<AccountIdRef as PartialEq<AccountId>>::eq(r, &other));
+        assert!(<AccountId as PartialEq<AccountIdRef>>::eq(&id, r));
+        assert!(!<AccountId as PartialEq<AccountIdRef>>::eq(&other, r));
+        assert!(<&AccountIdRef as PartialEq<AccountId>>::eq(&r, &id));
+        assert!(!<&AccountIdRef as PartialEq<AccountId>>::eq(&r, &other));
+        assert!(<AccountId as PartialEq<&AccountIdRef>>::eq(&id, &r));
+        assert!(!<AccountId as PartialEq<&AccountIdRef>>::eq(&other, &r));
+        assert!(<String as PartialEq<AccountId>>::eq(&s_owned, &id));
+        assert!(!<String as PartialEq<AccountId>>::eq(&s_owned, &other));
+        assert!(<AccountId as PartialEq<String>>::eq(&id, &s_owned));
+        assert!(!<AccountId as PartialEq<String>>::eq(&id, &s_other));
+        assert!(<str as PartialEq<AccountId>>::eq(t, &id));
+        assert!(!<str as PartialEq<AccountId>>::eq(t, &other));
+        assert!(<AccountId as PartialEq<str>>::eq(&id, t));
+        assert!(!<AccountId as PartialEq<str>>::eq(&id, t_other));
+        assert!(<&str as PartialEq<AccountId>>::eq(&t, &id));
+        assert!(!<&str as PartialEq<AccountId>>::eq(&t, &other));
+        assert!(<AccountId as PartialEq<&str>>::eq(&id, &t));
+        assert!(!<AccountId as PartialEq<&str>>::eq(&id, &t_other));
+
+        assert_eq!(
+            <AccountIdRef as PartialOrd<AccountId>>::partial_cmp(r, &id),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<AccountId>>::partial_cmp(r, &other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<AccountIdRef>>::partial_cmp(&id, r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<AccountIdRef>>::partial_cmp(&id, other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<AccountId>>::partial_cmp(&r, &id),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<AccountId>>::partial_cmp(&r, &other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<&AccountIdRef>>::partial_cmp(&id, &r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<&AccountIdRef>>::partial_cmp(&id, &other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <String as PartialOrd<AccountId>>::partial_cmp(&s_owned, &id),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <String as PartialOrd<AccountId>>::partial_cmp(&s_owned, &other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<String>>::partial_cmp(&id, &s_owned),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<String>>::partial_cmp(&id, &s_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <str as PartialOrd<AccountId>>::partial_cmp(t, &id),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <str as PartialOrd<AccountId>>::partial_cmp(t, &other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<str>>::partial_cmp(&id, t),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<str>>::partial_cmp(&id, t_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <&str as PartialOrd<AccountId>>::partial_cmp(&t, &id),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <&str as PartialOrd<AccountId>>::partial_cmp(&t, &other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<&str>>::partial_cmp(&id, &t),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountId as PartialOrd<&str>>::partial_cmp(&id, &t_other),
+            Some(std::cmp::Ordering::Less)
+        );
+    }
 }

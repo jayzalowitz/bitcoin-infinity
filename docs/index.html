@@ -375,7 +375,7 @@
       </div>
       <div class="feature">
         <h3>Wallet integration</h3>
-        <p>The RPC adapter implements a subset of Bitcoin Core behavior over account-based state. Check the supported calls for your wallet. <a href="rpc-compatibility-matrix.md">RPC compatibility matrix</a> · <a href="sparrow-testnet-walkthrough.md">Tested PSBT workflow</a></p>
+        <p>The RPC adapter implements a subset of Bitcoin Core behavior over account-based state. Check the supported calls for your wallet. <a href="rpc-compatibility-matrix.html">RPC compatibility matrix</a> · <a href="sparrow-testnet-walkthrough.html">Tested PSBT workflow</a></p>
       </div>
       <div class="feature">
         <h3>Smart contracts and fees</h3>
@@ -386,7 +386,7 @@
 
   <section>
     <h2>What the <span>testnet measured</span></h2>
-    <p class="subtitle">In the March 5, 2026 single-shard benchmark, the 20-second baseline targeted 1,000 transactions per second. The generator reported a mean of 621 and a peak of 889 transactions per second from its chunk-inclusion samples. End-to-end wallet finality and throughput on a public multi-shard network require separate measurements. <a href="benchmark-artifacts/release-candidate-20260305T170837Z/summary.json">Recorded results</a> · <a href="benchmark-methodology.md">Methodology</a></p>
+    <p class="subtitle">In the March 5, 2026 single-shard benchmark, the 20-second baseline targeted 1,000 transactions per second. The generator reported a mean of 621 and a peak of 889 transactions per second from its chunk-inclusion samples. End-to-end wallet finality and throughput on a public multi-shard network require separate measurements. <a href="benchmark-artifacts/release-candidate-20260305T170837Z/summary.json">Recorded results</a> · <a href="benchmark-methodology.html">Methodology</a></p>
   </section>
 
   <!-- Patoshi balance policy -->
@@ -419,27 +419,27 @@
     </div>
     <div class="diagram-wrap" style="margin-top: 32px;">
       <p style="color: var(--muted); font-size: 15px; max-width: 640px; margin: 0 auto;">
-        See the <a href="tokenomics-and-governance.md#patoshi-floor-policy">Patoshi floor policy</a> for runtime payout mechanics and legacy lock handling.
+        See the <a href="tokenomics-and-governance.html">Patoshi floor policy</a> for runtime payout mechanics and legacy lock handling.
       </p>
     </div>
   </section>
 
   <section>
     <h2>How <span>BIT supply</span> is calculated</h2>
-    <p class="subtitle">Genesis supply includes snapshot allocations, validator funding, and treasury funding. Epoch rewards use total supply, epoch duration, and the configured inflation rate. The published 21 million BIT target would require an additional consensus rule to enforce a lifetime cap. <a href="tokenomics-and-governance.md">Supply and reward calculation</a></p>
+    <p class="subtitle">Genesis supply includes snapshot allocations, validator funding, and treasury funding. Epoch rewards use total supply, epoch duration, and the configured inflation rate. The published 21 million BIT target would require an additional consensus rule to enforce a lifetime cap. <a href="tokenomics-and-governance.html">Supply and reward calculation</a></p>
   </section>
 
   <section>
     <h2><span>Post-quantum</span> account authorization</h2>
-    <p class="subtitle">Protocol v90 introduces opt-in hybrid signing for eligible Bitcoin-address accounts. Once the network activates v90 and enrollment is finalized, covered transactions require both secp256k1 and ML-DSA-65 signatures. Bitcoin balances follow Bitcoin’s own spending rules. <a href="wallet-operations-guide.md#post-quantum-bitcoin-address-accounts">Account enrollment</a></p>
+    <p class="subtitle">Protocol v90 introduces opt-in hybrid signing for eligible Bitcoin-address accounts. Once the network activates v90 and enrollment is finalized, covered transactions require both secp256k1 and ML-DSA-65 signatures. Bitcoin balances follow Bitcoin’s own spending rules. <a href="wallet-operations-guide.html">Account enrollment</a></p>
     <div class="features">
       <div class="feature">
         <h3>Validator rotation</h3>
-        <p>Operators can rotate to hybrid Ed25519 and ML-DSA-65 validator keys after activation. Classical validator keys and the existing randomness beacon remain part of the migration plan. <a href="validator-operations-runbook.md#protocol-90-post-quantum-rotation">Validator runbook</a></p>
+        <p>Operators can rotate to hybrid Ed25519 and ML-DSA-65 validator keys after activation. Classical validator keys and the existing randomness beacon remain part of the migration plan. <a href="validator-operations-runbook.html">Validator runbook</a></p>
       </div>
       <div class="feature">
         <h3>Launch evidence</h3>
-        <p>The new-chain checklist records NO-GO pending release-specific signoff. A v90 rollout needs a rehearsal, activation decision, and operator evidence. <a href="mainnet-go-no-go-checklist.md">Release checklist</a></p>
+        <p>The new-chain checklist records NO-GO pending release-specific signoff. A v90 rollout needs a rehearsal, activation decision, and operator evidence. <a href="mainnet-go-no-go-checklist.html">Release checklist</a></p>
       </div>
     </div>
   </section>
@@ -451,111 +451,111 @@
       The docs include technical guides for architecture, integration, operations, security, launch gates, and incident handling.
     </p>
     <div class="docs-grid">
-      <a class="doc-link" href="documentation-hub.md">
+      <a class="doc-link" href="documentation-hub.html">
         <strong>Documentation Hub</strong>
         <span>Single entry point linking all major guides.</span>
       </a>
-      <a class="doc-link" href="technical-whitepaper.md">
+      <a class="doc-link" href="technical-whitepaper.html">
         <strong>Technical Whitepaper</strong>
         <span>Protocol architecture, economics, launch model, and security assumptions.</span>
       </a>
-      <a class="doc-link" href="communications-launch-plan.md">
+      <a class="doc-link" href="communications-launch-plan.html">
         <strong>Launch Communications Plan</strong>
         <span>Prelaunch publication order, owner signoff, and launch-window controls.</span>
       </a>
-      <a class="doc-link" href="blog-what-is-bitcoin-infinity.md">
+      <a class="doc-link" href="blog-what-is-bitcoin-infinity.html">
         <strong>Blog Draft - What Bitcoin Infinity Is</strong>
         <span>Launch-facing technical narrative for users, operators, and integrators.</span>
       </a>
-      <a class="doc-link" href="blog-utxo-to-genesis-deep-dive.md">
+      <a class="doc-link" href="blog-utxo-to-genesis-deep-dive.html">
         <strong>Blog Draft - UTXO to Genesis</strong>
         <span>How deterministic genesis and supply reconciliation checks work.</span>
       </a>
-      <a class="doc-link" href="blog-patoshi-balance-floor-explainer.md">
+      <a class="doc-link" href="blog-patoshi-balance-floor-explainer.html">
         <strong>Blog Draft - Patoshi Balance Floor</strong>
         <span>Address preservation, owner authorization, and epoch sweeps.</span>
       </a>
-      <a class="doc-link" href="architecture-overview.md">
+      <a class="doc-link" href="architecture-overview.html">
         <strong>Architecture Overview</strong>
         <span>Component map, trust boundaries, and execution flow.</span>
       </a>
-      <a class="doc-link" href="rpc-integration-playbook.md">
+      <a class="doc-link" href="rpc-integration-playbook.html">
         <strong>RPC Integration Playbook</strong>
         <span>How to integrate wallets and services against the adapter.</span>
       </a>
-      <a class="doc-link" href="wallet-operations-guide.md">
+      <a class="doc-link" href="wallet-operations-guide.html">
         <strong>Wallet Operations Guide</strong>
         <span>Lifecycle behavior, lock states, and operational guardrails.</span>
       </a>
-      <a class="doc-link" href="local-dev-and-testing.md">
+      <a class="doc-link" href="local-dev-and-testing.html">
         <strong>Local Development and Testing</strong>
         <span>Build/test/lint/audit/fuzz workflow aligned to CI.</span>
       </a>
-      <a class="doc-link" href="validator-operations-runbook.md">
+      <a class="doc-link" href="validator-operations-runbook.html">
         <strong>Validator Operations Runbook</strong>
         <span>Node lifecycle, rollout strategy, and incident response.</span>
       </a>
-      <a class="doc-link" href="security-and-threat-model.md">
+      <a class="doc-link" href="security-and-threat-model.html">
         <strong>Security and Threat Model</strong>
         <span>Threat classes, mitigations, and assurance pipeline.</span>
       </a>
-      <a class="doc-link" href="tokenomics-and-governance.md">
+      <a class="doc-link" href="tokenomics-and-governance.html">
         <strong>Tokenomics and Governance</strong>
         <span>Supply invariants, emission strategy, and policy controls.</span>
       </a>
-      <a class="doc-link" href="troubleshooting.md">
+      <a class="doc-link" href="troubleshooting.html">
         <strong>Troubleshooting Guide</strong>
         <span>Fixes for common local, CI, and runtime integration failures.</span>
       </a>
-      <a class="doc-link" href="benchmark-methodology.md">
+      <a class="doc-link" href="benchmark-methodology.html">
         <strong>Benchmark Methodology</strong>
         <span>Throughput reporting rules, profile definitions, and artifacts.</span>
       </a>
-      <a class="doc-link" href="rpc-compatibility-matrix.md">
+      <a class="doc-link" href="rpc-compatibility-matrix.html">
         <strong>RPC Compatibility Matrix</strong>
         <span>Status of Core-like, adapted, and intentionally stubbed methods.</span>
       </a>
-      <a class="doc-link" href="rpc-error-codes.md">
+      <a class="doc-link" href="rpc-error-codes.html">
         <strong>RPC Error Codes</strong>
         <span>Operational meaning of adapter JSON-RPC errors.</span>
       </a>
-      <a class="doc-link" href="incident-communication-templates.md">
+      <a class="doc-link" href="incident-communication-templates.html">
         <strong>Incident Communication Templates</strong>
         <span>Ready-to-use templates for investigate, halt, recovery, and upgrade events.</span>
       </a>
-      <a class="doc-link" href="launch-readiness-gates.md">
+      <a class="doc-link" href="launch-readiness-gates.html">
         <strong>Launch Readiness Gates</strong>
         <span>Release checks, dated decisions, and external evidence requirements.</span>
       </a>
-      <a class="doc-link" href="mainnet-go-no-go-checklist.md">
+      <a class="doc-link" href="mainnet-go-no-go-checklist.html">
         <strong>Mainnet Go / No-Go Checklist</strong>
         <span>Sixteen required launch decision gates with owner and evidence fields.</span>
       </a>
-      <a class="doc-link" href="launch-evidence-bundle.md">
+      <a class="doc-link" href="launch-evidence-bundle.html">
         <strong>Launch Evidence Bundle</strong>
         <span>How to produce reproducible launch evidence artifacts for review.</span>
       </a>
-      <a class="doc-link" href="launch-rehearsal.md">
+      <a class="doc-link" href="launch-rehearsal.html">
         <strong>Launch Rehearsal Runner</strong>
         <span>Single-command launch rehearsal with summary and bundled evidence.</span>
       </a>
-      <a class="doc-link" href="nightly-fuzz-health-check.md">
+      <a class="doc-link" href="nightly-fuzz-health-check.html">
         <strong>Nightly Fuzz Health Check</strong>
         <span>7-day stability gate for nightly fuzz runs used in launch signoff.</span>
       </a>
-      <a class="doc-link" href="issue1-core-goal-check.md">
+      <a class="doc-link" href="issue1-core-goal-check.html">
         <strong>Issue #1 Core-Goal Check</strong>
         <span>Targeted verification for Bitcoin account-ID and Patoshi/genesis toolchain guarantees.</span>
       </a>
-      <a class="doc-link" href="genesis-determinism-check.md">
+      <a class="doc-link" href="genesis-determinism-check.html">
         <strong>Genesis Determinism Check</strong>
         <span>Same-input genesis hash verification and supply metadata capture for launch signoff.</span>
       </a>
-      <a class="doc-link" href="snapshot-supply-reconciliation.md">
+      <a class="doc-link" href="snapshot-supply-reconciliation.html">
         <strong>Snapshot Supply Reconciliation</strong>
         <span>Compare genesis supply against Bitcoin snapshot totals from gettxoutsetinfo.</span>
       </a>
-      <a class="doc-link" href="release-artifact-manifest.md">
+      <a class="doc-link" href="release-artifact-manifest.html">
         <strong>Release Artifact Manifest</strong>
         <span>Checksummed release binaries with machine-readable build metadata.</span>
       </a>
@@ -577,7 +577,7 @@
         <strong>Follow Development on GitHub</strong>
         <span>Track commits, release tags, CI checks, and launch artifacts.</span>
       </a>
-      <a class="doc-link" href="technical-whitepaper.md">
+      <a class="doc-link" href="technical-whitepaper.html">
         <strong>Read the Technical Whitepaper</strong>
         <span>Architecture, security assumptions, economics, and launch model.</span>
       </a>

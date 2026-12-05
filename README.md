@@ -12,10 +12,14 @@ The checked-in testnet configuration uses one validator and one shard. Public ne
 bitinfinity-btcrpc/     Bitcoin Core-style JSON-RPC adapter
 bitinfinity-tools/      UTXO snapshot parser, genesis builder, Patoshi address CSV importer
 bitinfinity-neard/      CLI wrapper for the forked neard binary
+bitinfinity-pq/         Post-quantum (ML-DSA-65 / FIPS 204) cryptography
+bitinfinity-token/      BIT token validation
 near-account-id/        Forked near-account-id: accepts Bitcoin addresses as account IDs
 nearcore/               Forked nearcore: secp256k1 signature verification, BTC accounts
 docs/                   GitHub Pages site
 genesis-testnet/        Testnet genesis.json and config
+deploy/                 Deployment manifests
+scripts/                Ops and verification scripts
 ```
 
 ## Quick start

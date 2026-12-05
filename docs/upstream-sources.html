@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Upstream sources — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>upstream-sources.html</span> &nbsp;·&nbsp; <a href="upstream-sources.md">View source .md</a></nav>
+    <article class="md">
+<h1>Upstream sources</h1>
+<h2>Node runtime</h2>
+<p>Bitcoin Infinity&#39;s node uses the nearcore 2.14.1 release tree at <code>0ad2bdb2630e85bbacecab2a3b77072c78b46bc6</code>, with local Bitcoin account, transaction, and genesis rules. That release includes upstream security fixes for node crashes and denial of service and pins Rust 1.95.0. The original subtree import came from <code>96ebb78308111a240865e275da36a945b92c3ed1</code>. <a href="https://github.com/near/nearcore/releases/tag/2.14.1">Nearcore release notes</a> · <a href="https://github.com/near/nearcore/tree/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6">Pinned upstream source</a> · <a href="https://github.com/jayzalowitz/bitcoin-infinity/commit/fb4bbb5c4372a28d95098c906a9d06ed9edc41f1">Original import</a></p>
+<p>The fork targets a new chain. Nearcore 2.14.1 supports protocol versions 84 through 88 in stable builds. Bitcoin Infinity assigns v89 to Patoshi original-owner authorization and v90 to opt-in hybrid Bitcoin account authorization. Upstream&#39;s ML-DSA signatures and the fork&#39;s hybrid authorization have separate operation and wire formats. Operators building a new genesis must use the matching Bitcoin Infinity node and genesis tools. <a href="../nearcore/core/primitives-core/src/version.rs">Fork protocol versions</a> · <a href="https://github.com/near/nearcore/blob/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6/core/primitives-core/src/version.rs">Upstream protocol versions</a></p>
+<h2>Account IDs and genesis tooling</h2>
+<p>The local account ID crate integrates near-account-id v3.1.0 at <code>15cf5f82b74843c07c7af6799215fe802ad91dfa</code> and supports canonical Bitcoin addresses alongside upstream account forms. The runtime selects this local implementation through its Cargo manifest. The genesis tools use the Bitcoin and txoutset crates from the Rust registry. <a href="https://github.com/near/near-account-id/tree/15cf5f82b74843c07c7af6799215fe802ad91dfa">Upstream account ID source</a> · <a href="../nearcore/Cargo.toml">Node dependencies</a> · <a href="../bitinfinity-tools/Cargo.toml">Genesis dependencies</a></p>
+<h2>Dependency audits</h2>
+<p>The Security Audit CI job runs Cargo Audit against three lockfiles, covering the application workspace, the standalone account ID crate, and the node workspace. All three commands run from the repository root with no advisory exceptions. CI fails on known vulnerabilities, unsoundness advisories, and yanked crate versions. It also reports maintenance warnings. Running Cargo Audit from inside <code>nearcore/</code> loads the vendored upstream exceptions instead. Each result reflects the advisory database available when the job ran. <a href="../.github/workflows/ci.yml">Audit workflow</a> · <a href="../nearcore/.cargo/audit.toml">Upstream audit configuration</a></p>
+<h2>Embedded Ethereum wallet</h2>
+<p>The five wallet Wasm files match the Git blobs in nearcore 2.14.1. The node embeds four legacy variants to recognize existing ETH wallet accounts. ETH implicit accounts on a Bitcoin Infinity chain reference the localnet global contract by SHA-256, <code>d2884a900d4fa370e48f1e3d4865d4dc0dbd093c89f0e7baef2eddc142c49e8d</code>. The genesis builder does not deploy that contract. Bitcoin implicit accounts use their own authorization path. <a href="https://github.com/near/nearcore/tree/0ad2bdb2630e85bbacecab2a3b77072c78b46bc6/runtime/near-wallet-contract/res">Upstream binaries</a> · <a href="../nearcore/runtime/runtime/src/contract_code.rs">Runtime contract selection</a> · <a href="../nearcore/runtime/runtime/src/actions.rs">Account creation</a></p>
+<p>The wallet has a separate Rust 1.86.0 build and lockfile. On December 4, 2026, RustSec reported 28 vulnerability matches in that full lockfile. None appeared in the 125 normal and build dependencies Cargo selected for <code>eth-wallet-contract</code> on <code>wasm32-unknown-unknown</code>. That graph did include an unsoundness advisory on <code>rand</code> 0.8.5 whose affected logging feature is disabled, yanked <code>spin</code> 0.9.8, and maintenance notices for <code>libsecp256k1</code> and <code>wee_alloc</code>. The lockfile selects near-sdk 5.3.0. The prebuilt mainnet global contract identifies near-sdk 5.24.0, and the historical testnet v70 contract identifies near-sdk 5.1.0. Their provenance here is the upstream release blobs. A reproducible rebuild comparison is outstanding. <a href="../nearcore/runtime/near-wallet-contract/implementation/Cargo.lock">Wallet source lockfile</a> · <a href="../nearcore/runtime/near-wallet-contract/build.rs">Build script</a> · <a href="https://github.com/RustSec/advisory-db/tree/7a3b44c6877a878e00632e8177af5636e07403ee">Advisory database revision</a></p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

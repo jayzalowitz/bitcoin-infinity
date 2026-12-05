@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blog Draft: From Bitcoin UTXO Snapshot to Deterministic Genesis — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>blog-utxo-to-genesis-deep-dive.html</span> &nbsp;·&nbsp; <a href="blog-utxo-to-genesis-deep-dive.md">View source .md</a></nav>
+    <article class="md">
+<h1>Blog Draft: From Bitcoin UTXO Snapshot to Deterministic Genesis</h1>
+<p>Status: Draft for technical review</p>
+<h2>Why This Matters</h2>
+<p>A chain that claims Bitcoin-address continuity must prove two things:</p>
+<ol>
+<li>it can transform UTXO state into genesis state deterministically</li>
+<li>its declared supply is auditable against source inputs</li>
+</ol>
+<p>This post summarizes the implemented pipeline and the verification controls around it.</p>
+<h2>Input Model</h2>
+<p>The genesis pipeline consumes Bitcoin UTXO snapshot data and converts BTC-denominated snapshot amounts into BIT account records on Bitcoin Infinity. The Patoshi genesis fix uses an optional CSV of heuristic address labels to tag matching accounts while preserving each original address and snapshot amount. See the <a href="blog-patoshi-balance-floor-explainer.html">Patoshi floor explainer</a>.</p>
+<p>At launch-readiness level, three checks are required:</p>
+<ol>
+<li>deterministic genesis hash stability</li>
+<li>internal supply reconciliation in <code>genesis.json</code></li>
+<li>reconciliation against <code>bitcoin-cli gettxoutsetinfo total_amount</code></li>
+</ol>
+<h2>Generation Flow</h2>
+<p>High-level flow:</p>
+<ol>
+<li>parse snapshot input and normalize address-bearing entries</li>
+<li>aggregate balances into account-compatible records</li>
+<li>emit <code>genesis.json</code> and associated metadata</li>
+<li>run deterministic rerun and compare output hash</li>
+<li>run supply verification commands</li>
+</ol>
+<h2>Determinism Check</h2>
+<p>Determinism is tested by running generation twice with identical inputs and comparing SHA256 of the generated <code>genesis.json</code>.</p>
+<p>Reference command:</p>
+<pre><code class="language-bash">./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
+</code></pre>
+<p>This script also validates internal supply reconciliation for each generated file.</p>
+<h2>Internal Supply Reconciliation</h2>
+<p>Internal reconciliation validates:</p>
+<ol>
+<li>declared total supply in genesis metadata</li>
+<li>computed total from account records</li>
+</ol>
+<p>Reference command:</p>
+<pre><code class="language-bash">cargo run -q -p bitinfinity-tools -- verify-genesis --genesis /path/to/genesis.json --json-out /tmp/genesis-verify.json
+</code></pre>
+<h2>Snapshot-versus-Genesis Reconciliation</h2>
+<p>To tie genesis state back to Bitcoin snapshot totals, launch flow includes a satoshi-level comparison against <code>gettxoutsetinfo</code>.</p>
+<p>Reference command:</p>
+<pre><code class="language-bash">./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis /path/to/genesis.json --txoutsetinfo /path/to/gettxoutsetinfo.json --tolerance-sats 1
+</code></pre>
+<p>This emits machine-readable output and fails if the difference exceeds configured tolerance.</p>
+<h2>Why Tolerance Exists</h2>
+<p>The check is satoshi-based and expects exact conversion in normal conditions. A tolerance parameter exists to make policy explicit and prevent hidden assumptions:</p>
+<ol>
+<li>tolerance defaults are encoded in scripts</li>
+<li>non-default tolerance is visible in command args and evidence metadata</li>
+</ol>
+<h2>Launch Control Integration</h2>
+<p>These checks are not optional ad hoc commands. They are wired into:</p>
+<ol>
+<li>readiness gate execution</li>
+<li>evidence bundle generation</li>
+<li>launch rehearsal orchestration</li>
+</ol>
+<p>This means each launch rehearsal carries deterministic and reconciliation evidence tied to commit SHA.</p>
+<h2>Operator Guidance</h2>
+<p>For signoff-grade runs:</p>
+<ol>
+<li>run on clean commit</li>
+<li>archive command output and JSON summaries</li>
+<li>include snapshot input hashes in evidence artifacts</li>
+<li>keep exact command lines in launch records</li>
+</ol>
+<h2>Next Reads</h2>
+<ol>
+<li><code>genesis-determinism-check.md</code></li>
+<li><code>snapshot-supply-reconciliation.md</code></li>
+<li><code>launch-evidence-bundle.md</code></li>
+<li><code>launch-rehearsal.md</code></li>
+</ol>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

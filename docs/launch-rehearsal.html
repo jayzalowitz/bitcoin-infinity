@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Launch Rehearsal Runner — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>launch-rehearsal.html</span> &nbsp;·&nbsp; <a href="launch-rehearsal.md">View source .md</a></nav>
+    <article class="md">
+<h1>Launch Rehearsal Runner</h1>
+<p>This guide covers the end-to-end launch rehearsal command.</p>
+<h2>Purpose</h2>
+<p><code>run_launch_rehearsal.sh</code> orchestrates:</p>
+<ol>
+<li>readiness execution</li>
+<li>evidence bundle generation</li>
+<li>checklist validation</li>
+<li>optional release artifact manifest generation</li>
+<li>rehearsal-level summary output</li>
+</ol>
+<p>This reduces manual sequencing errors and gives a single artifact root for each rehearsal.</p>
+<p>In strict mode (no <code>--allow-dirty</code>), the runner stages evidence and release-manifest generation in a temporary directory first, then copies results to <code>artifacts/launch-rehearsals/...</code> after those checks complete. This avoids false dirty-worktree failures caused by rehearsal-created output directories.
+Before strict release-manifest execution, it restores only newly changed tracked <code>target/</code> files when using <code>target/</code> as Cargo output; pre-existing <code>target/</code> diffs are preserved.
+Readiness execution in this flow includes the deterministic genesis-hash verifier (<code>check_genesis_determinism.sh</code>) for launch gate #9.
+Optional gate #10 snapshot-vs-genesis supply reconciliation can be enforced in this flow with <code>--check-snapshot-supply</code> and snapshot input paths.
+Local runs default to <code>.context/cargo-target</code> so rehearsal builds do not mutate tracked <code>target/</code> outputs.</p>
+<h2>Run a Rehearsal</h2>
+<pre><code class="language-bash"># Full rehearsal (default mode is full; includes release manifest)
+./scripts/launch/run_launch_rehearsal.sh
+
+# Faster iteration rehearsal
+./scripts/launch/run_launch_rehearsal.sh --mode smoke
+
+# Smoke rehearsal + release manifest from existing binaries
+./scripts/launch/run_launch_rehearsal.sh --mode smoke --include-release-manifest --release-manifest-skip-build
+
+# Strict signoff rehearsal (fails unless checklist is fully GO)
+./scripts/launch/run_launch_rehearsal.sh --require-go
+
+# Set explicit operator/signoff owner in rehearsal metadata
+./scripts/launch/run_launch_rehearsal.sh --operator &quot;launch-operator&quot;
+
+# Enforce nightly fuzz 7-day health gate during rehearsal readiness checks
+./scripts/launch/run_launch_rehearsal.sh --check-nightly-fuzz-health
+
+# Enforce nightly fuzz health with explicit workflow/window criteria
+./scripts/launch/run_launch_rehearsal.sh --check-nightly-fuzz-health --nightly-fuzz-branch main --nightly-fuzz-workflow &quot;Nightly Fuzz&quot; --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 200
+
+# Evaluate only fuzz jobs in a broader workflow
+./scripts/launch/run_launch_rehearsal.sh --check-nightly-fuzz-health --nightly-fuzz-workflow CI --nightly-fuzz-job-pattern &quot;Fuzz&quot;
+
+# Enforce gate #10 snapshot reconciliation during rehearsal readiness checks
+./scripts/launch/run_launch_rehearsal.sh --mode smoke --check-snapshot-supply --snapshot-genesis /path/to/genesis.json --snapshot-txoutsetinfo /path/to/gettxoutsetinfo.json --snapshot-tolerance-sats 1 --snapshot-json-out /tmp/snapshot-supply-check.json
+
+# Allow in-progress nightly runs during maintenance windows
+./scripts/launch/run_launch_rehearsal.sh --check-nightly-fuzz-health --nightly-fuzz-allow-in-progress
+
+# Treat cancelled nightly runs/jobs as failures
+./scripts/launch/run_launch_rehearsal.sh --check-nightly-fuzz-health --nightly-fuzz-fail-on-cancelled
+
+# Skip Issue #1 target suites for quick local iteration (not for signoff rehearsals)
+./scripts/launch/run_launch_rehearsal.sh --skip-issue1-goal-checks
+
+# Optional: force a custom Cargo target directory
+./scripts/launch/run_launch_rehearsal.sh --cargo-target-dir /tmp/bitinfinity-cargo-target
+</code></pre>
+<p>Release-manifest behavior defaults:</p>
+<ul>
+<li><code>--mode full</code>: manifest generation enabled</li>
+<li><code>--mode smoke</code>: manifest generation disabled</li>
+</ul>
+<p>Override with <code>--include-release-manifest</code> or <code>--skip-release-manifest</code>.</p>
+<h2>Outputs</h2>
+<p>Each run writes under:</p>
+<pre><code class="language-text">artifacts/launch-rehearsals/&lt;timestamp&gt;-&lt;shortsha&gt;/
+</code></pre>
+<p>Key files:</p>
+<ul>
+<li><code>SUMMARY.md</code>: human-readable rehearsal result.</li>
+<li><code>summary.json</code>: machine-readable rehearsal result.</li>
+<li><code>rehearsal.log</code>: full command output.</li>
+<li><code>evidence/</code>: nested launch evidence bundle artifacts.</li>
+<li><code>release-manifests/</code>: nested release artifact manifest bundle (when enabled).</li>
+<li><code>release-manifest.log</code>: release manifest command output (when enabled).</li>
+</ul>
+<p>Operator metadata:</p>
+<ul>
+<li><code>--operator &lt;name&gt;</code> records ownership/signoff context in <code>SUMMARY.md</code> and <code>summary.json</code>.</li>
+<li>If omitted, the script uses <code>git config user.name</code>, then <code>$USER</code>, then <code>unknown</code>.</li>
+<li>Snapshot-check execution parameters (<code>check_snapshot_supply</code>, snapshot input paths, tolerance, and optional JSON output path) are recorded in <code>SUMMARY.md</code> and <code>summary.json</code>.</li>
+</ul>
+<p><code>go_ready=true</code> in <code>summary.json</code> is only set when:</p>
+<ul>
+<li>readiness gate passed</li>
+<li>checklist parser status is <code>passed</code></li>
+<li>checklist has zero todo items</li>
+<li>checklist has zero invalid statuses</li>
+<li>checklist has zero missing signoff fields</li>
+<li>checklist has zero invalid signoff-format fields</li>
+<li>checklist has zero inconsistent-GO decision flags</li>
+<li>checklist has zero done-gates missing owner</li>
+<li>checklist has zero done-gates missing evidence</li>
+<li>checklist has zero done-gates missing completed dates</li>
+<li>checklist has zero done-gates with invalid completed-date formats</li>
+<li>checklist has zero done-gates with invalid evidence refs</li>
+</ul>
+<h2>GitHub Actions</h2>
+<p>Use workflow <code>.github/workflows/launch-rehearsal.yml</code> (manual dispatch) to run and archive rehearsal artifacts in CI.
+The workflow exposes <code>release_manifest</code> (<code>auto|include|skip</code>) and <code>release_manifest_skip_build</code> inputs to control manifest behavior explicitly.
+CI rehearsals automatically set <code>--operator</code> to <code>${{ github.actor }}</code> for attribution.
+The workflow also exposes <code>check_nightly_fuzz_health</code>, <code>nightly_fuzz_branch</code>, <code>nightly_fuzz_workflow</code>, <code>nightly_fuzz_window_days</code>, <code>nightly_fuzz_min_runs</code>, <code>nightly_fuzz_max_runs</code>, <code>nightly_fuzz_job_pattern</code>, <code>nightly_fuzz_allow_in_progress</code>, and <code>nightly_fuzz_fail_on_cancelled</code> inputs for gate #4 enforcement, plus <code>skip_issue1_goal_checks</code> for fast iteration runs.
+Use optional <code>cargo_target_dir</code> input to override the default CI Cargo output path (<code>target/</code>) when needed.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

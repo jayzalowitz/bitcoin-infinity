@@ -275,4 +275,34 @@ mod tests {
         // Same pointer = no allocation happened
         assert_eq!(ptr_before, ptr_after);
     }
+
+    fn as_str_of<T: TryIntoAccountId>(t: &T) -> &str {
+        t.as_str()
+    }
+
+    #[test]
+    fn test_as_str_for_all_impls() {
+        use std::borrow::Cow;
+
+        let account: AccountId = "bob.near".parse().unwrap();
+        assert_eq!(as_str_of(&account), "bob.near");
+        assert_eq!(as_str_of(&&account), "bob.near");
+
+        let account_ref: &AccountIdRef = AccountIdRef::new("bob.near").unwrap();
+        assert_eq!(as_str_of(&account_ref), "bob.near");
+
+        let universal = crate::UniversalAccountId::from_hash([0x5a; 32]);
+        assert_eq!(as_str_of(&universal), universal.as_str());
+        assert_eq!(as_str_of(&&universal), universal.as_str());
+
+        let str_ref: &str = "bob.near";
+        assert_eq!(as_str_of(&str_ref), "bob.near");
+
+        let owned_string = String::from("bob.near");
+        assert_eq!(as_str_of(&owned_string), "bob.near");
+        assert_eq!(as_str_of(&&owned_string), "bob.near");
+
+        let cow: Cow<AccountIdRef> = Cow::from(&account);
+        assert_eq!(as_str_of(&cow), "bob.near");
+    }
 }

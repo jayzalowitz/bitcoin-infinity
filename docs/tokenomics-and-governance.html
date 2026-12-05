@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tokenomics and Governance — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>tokenomics-and-governance.html</span> &nbsp;·&nbsp; <a href="tokenomics-and-governance.md">View source .md</a></nav>
+    <article class="md">
+<h1>Tokenomics and Governance</h1>
+<p>This document summarizes supply constraints, emission strategy, and governance-sensitive controls.</p>
+<h2>Genesis supply and epoch rewards</h2>
+<p>BIT uses 10²⁴ yoctoBIT per unit. The genesis builder totals the imported balances, validator allocation and treasury funding. Its generated genesis sets the maximum inflation rate to zero. The checked-in testnet fixture has its own configuration. <a href="../bitinfinity-tools/src/genesis_builder.rs">Genesis builder</a> · <a href="../genesis-testnet/genesis.json">Testnet genesis</a></p>
+<p>The epoch reward calculator takes total supply, epoch duration and the configured maximum inflation rate as inputs. A 21 million BIT lifetime cap and a Bitcoin-style halving schedule are design goals that would require additional consensus rules. <a href="../nearcore/chain/epoch-manager/src/reward_calculator.rs">Reward calculation</a></p>
+<h2>Patoshi Floor Policy</h2>
+<p>The genesis fix uses an optional CSV of Bitcoin addresses attributed by the Patoshi heuristic. Attribution is tentative. Each matching address keeps its full snapshot allocation in BIT. The generator creates lock metadata at the original address and rejects the retired <code>--satoshi-address</code> option. The original address&#39;s key authorizes owner operations. This change applies only to newly generated genesis files, so it provides no retroactive redistribution on existing networks. BTC stays on the Bitcoin ledger.</p>
+<p>The v89 runtime design uses v2 lock records from new genesis. Until unlock, each account&#39;s genesis allocation is the floor for its combined liquid and staked balance. The owner signs an unlock or stake authorization, and a separate funded wallet submits it and pays the fee so the owner&#39;s allocation can stay at the floor. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. <a href="rpc-integration-playbook.html#patoshi-owner-operations">Owner operations and RPC signatures</a></p>
+<p>The generator creates one fixed shard. The sweep reads the foundation shard’s index and lock records, so a custom multishard deployment can sweep only accounts on that shard. At an epoch transition, the runtime sweep takes at most the smaller of the account&#39;s liquid balance and the amount by which its combined balance exceeds its floor. Any excess held in stake can be swept once it becomes liquid while the account is still locked. The sweep credits the liquid balance of the runtime foundation account (<code>near</code>). <a href="../nearcore/runtime/runtime/src/bitcoin_tx.rs">Sweep calculation and foundation account</a> · <a href="../nearcore/runtime/runtime/src/lib.rs">Runtime debit and credit</a></p>
+<p>Validator rewards follow the epoch reward calculation, including stake and production requirements. The runtime adds eligible validator rewards to locked stake. The sweep is a liquid transfer, and any foundation staking requires a separate staking action under the applicable validator rules. <a href="../nearcore/chain/epoch-manager/src/reward_calculator.rs">Epoch reward calculation</a> · <a href="../nearcore/runtime/runtime/src/lib.rs">Runtime reward and sweep handling</a></p>
+<h2>Governance Surfaces</h2>
+<p>Governance-sensitive controls include:</p>
+<ul>
+<li>security posture controls (for example, quantum-readiness activation paths)</li>
+<li>policy transitions requiring validator consensus coordination</li>
+<li>runtime-level toggles that must be documented and auditable</li>
+</ul>
+<h2>Operational Recommendations</h2>
+<ul>
+<li>tie any governance-sensitive change to a documented proposal and rollout plan</li>
+<li>record expected state transition and rollback path before activation</li>
+<li>publish post-change validation artifacts (tests, metrics, and run logs)</li>
+</ul>
+<h2>Related Documents</h2>
+<ul>
+<li><a href="security-and-threat-model.html">Security and Threat Model</a></li>
+<li><a href="benchmark-methodology.html">Benchmark Methodology</a></li>
+<li><a href="issue-11-execution-report.html">Historical Issue #11 Execution Report</a></li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

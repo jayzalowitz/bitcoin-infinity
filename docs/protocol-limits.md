@@ -10,7 +10,7 @@ The recorded March 5 benchmark used one shard and a local transaction generator.
 
 | Parameter | Value | Notes |
 |---|---|---|
-| Protocol version | 84 | |
+| Protocol version | 88 | Fixture version (genesis-testnet/genesis.json); MIN_SUPPORTED_PROTOCOL_VERSION is 84 (version.rs:676) |
 | Gas limit per chunk | 1,000,000,000,000,000 (1 Pgas) | 1,000 Tgas |
 | Min gas price | 100,000,000 yocto | |
 | Max gas price | 10,000,000,000,000,000,000,000 yocto | |

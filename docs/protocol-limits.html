@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Protocol Limits and Parameters — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>protocol-limits.html</span> &nbsp;·&nbsp; <a href="protocol-limits.md">View source .md</a></nav>
+    <article class="md">
+<h1>Protocol Limits and Parameters</h1>
+<p>These tables describe the checked-in protocol 88 testnet fixture and the referenced runtime configuration. Fresh genesis files with funded Patoshi locks start at v89. Post-quantum features require v90 activation.</p>
+<h2>Throughput and scaling</h2>
+<p>The recorded March 5 benchmark used one shard and a local transaction generator. The results measure inclusion rates for that workload. Public network finality and multi-shard throughput require measurements with those configurations. <a href="benchmark-methodology.html">Benchmark methodology</a></p>
+<h2>Genesis and Consensus</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Protocol version</td>
+<td>88</td>
+<td>Fixture version (genesis-testnet/genesis.json); MIN_SUPPORTED_PROTOCOL_VERSION is 84 (version.rs:676)</td>
+</tr>
+<tr>
+<td>Gas limit per chunk</td>
+<td>1,000,000,000,000,000 (1 Pgas)</td>
+<td>1,000 Tgas</td>
+</tr>
+<tr>
+<td>Min gas price</td>
+<td>100,000,000 yocto</td>
+<td></td>
+</tr>
+<tr>
+<td>Max gas price</td>
+<td>10,000,000,000,000,000,000,000 yocto</td>
+<td></td>
+</tr>
+<tr>
+<td>Transaction validity period</td>
+<td>100 blocks</td>
+<td></td>
+</tr>
+<tr>
+<td>Epoch length</td>
+<td>500 blocks</td>
+<td>Testnet setting</td>
+</tr>
+<tr>
+<td>Block producer kickout threshold</td>
+<td>90%</td>
+<td></td>
+</tr>
+<tr>
+<td>Chunk producer kickout threshold</td>
+<td>90%</td>
+<td></td>
+</tr>
+<tr>
+<td>Chunk validator only kickout threshold</td>
+<td>80%</td>
+<td></td>
+</tr>
+<tr>
+<td>Protocol upgrade stake threshold</td>
+<td>4/5 (80%)</td>
+<td></td>
+</tr>
+<tr>
+<td>Gas price adjustment rate</td>
+<td>1/100 (1%)</td>
+<td></td>
+</tr>
+<tr>
+<td>Protocol reward rate</td>
+<td>1/10 (10%)</td>
+<td></td>
+</tr>
+<tr>
+<td>Max inflation rate</td>
+<td>1/20 (5%)</td>
+<td>Annual</td>
+</tr>
+<tr>
+<td>Num blocks per year</td>
+<td>31,536,000</td>
+<td>~1 second block time</td>
+</tr>
+<tr>
+<td>Fishermen threshold</td>
+<td>10 BIT-equivalent</td>
+<td></td>
+</tr>
+</tbody></table>
+<h2>Validator Seats</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Block producer seats</td>
+<td>1 (testnet single-validator)</td>
+</tr>
+<tr>
+<td>Minimum validators per shard</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Target validator mandates per shard</td>
+<td>68</td>
+</tr>
+<tr>
+<td>Minimum stake divisor</td>
+<td>10</td>
+</tr>
+<tr>
+<td>Minimum stake ratio</td>
+<td>1/6,250</td>
+</tr>
+<tr>
+<td>Max kickout stake percentage</td>
+<td>100%</td>
+</tr>
+</tbody></table>
+<h2>Transaction and Receipt Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max transaction size</td>
+<td>1,572,864 bytes (1.5 MiB)</td>
+</tr>
+<tr>
+<td>Max receipt size</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+<tr>
+<td>Max actions per receipt</td>
+<td>100</td>
+</tr>
+<tr>
+<td>Max number of input data dependencies</td>
+<td>128</td>
+</tr>
+<tr>
+<td>Max promises per function call action</td>
+<td>1,024</td>
+</tr>
+<tr>
+<td>Max total prepaid gas</td>
+<td>300,000,000,000,000 (300 Tgas)</td>
+</tr>
+</tbody></table>
+<h2>Gas Execution Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max gas burnt per receipt</td>
+<td>300,000,000,000,000 (300 Tgas)</td>
+</tr>
+<tr>
+<td>Max gas burnt (view calls)</td>
+<td>200,000,000,000,000 (200 Tgas)</td>
+</tr>
+<tr>
+<td>Max total prepaid gas per transaction</td>
+<td>300,000,000,000,000 (300 Tgas)</td>
+</tr>
+</tbody></table>
+<h2>Smart Contract Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max contract size</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+<tr>
+<td>Max arguments length</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+<tr>
+<td>Max length of returned data</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+<tr>
+<td>Max length of storage key</td>
+<td>2,048 bytes</td>
+</tr>
+<tr>
+<td>Max length of storage value</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+</tbody></table>
+<h2>Wasm VM Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max stack height</td>
+<td>262,144</td>
+</tr>
+<tr>
+<td>Initial memory pages</td>
+<td>1,024</td>
+</tr>
+<tr>
+<td>Max memory pages</td>
+<td>2,048</td>
+</tr>
+<tr>
+<td>Registers memory limit</td>
+<td>1,073,741,824 bytes (1 GiB)</td>
+</tr>
+<tr>
+<td>Max register size</td>
+<td>104,857,600 bytes (100 MiB)</td>
+</tr>
+<tr>
+<td>Max number of registers</td>
+<td>100</td>
+</tr>
+</tbody></table>
+<h2>Contract Structure Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max functions per contract</td>
+<td>10,000</td>
+</tr>
+<tr>
+<td>Max locals per contract</td>
+<td>1,000,000</td>
+</tr>
+<tr>
+<td>Max tables per contract</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Max elements per contract table</td>
+<td>10,000</td>
+</tr>
+</tbody></table>
+<h2>Logging and Method Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max number of logs</td>
+<td>100</td>
+</tr>
+<tr>
+<td>Max total log length</td>
+<td>16,384 bytes</td>
+</tr>
+<tr>
+<td>Max method name length</td>
+<td>256 bytes</td>
+</tr>
+<tr>
+<td>Max total bytes for method names</td>
+<td>2,000 bytes</td>
+</tr>
+</tbody></table>
+<h2>Storage Costs</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Storage cost per byte</td>
+<td>10^19 yocto (0.00001 BIT)</td>
+</tr>
+<tr>
+<td>Storage bytes per account</td>
+<td>100 bytes</td>
+</tr>
+<tr>
+<td>Storage extra bytes per record</td>
+<td>40 bytes</td>
+</tr>
+</tbody></table>
+<h2>Account Limits</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Min allowed top-level account length</td>
+<td>65 characters</td>
+</tr>
+<tr>
+<td>Account ID validity rules version</td>
+<td>2</td>
+</tr>
+</tbody></table>
+<p>Note: Bitcoin Infinity extends account validation to accept Bitcoin address formats (P2PKH, P2SH, P2WPKH, P2WSH, P2TR) via the forked <code>near-account-id</code> crate.</p>
+<h2>Congestion Control (Protocol v88)</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max congestion incoming gas</td>
+<td>400 Pgas</td>
+</tr>
+<tr>
+<td>Max congestion outgoing gas</td>
+<td>10 Pgas</td>
+</tr>
+<tr>
+<td>Max congestion memory consumption</td>
+<td>1,000,000,000 bytes (1 GB)</td>
+</tr>
+<tr>
+<td>Max congestion missed chunks</td>
+<td>125</td>
+</tr>
+<tr>
+<td>Max outgoing gas</td>
+<td>300 Pgas</td>
+</tr>
+<tr>
+<td>Min outgoing gas</td>
+<td>1 Pgas</td>
+</tr>
+<tr>
+<td>Allowed shard outgoing gas</td>
+<td>1 Pgas</td>
+</tr>
+<tr>
+<td>Max tx gas</td>
+<td>500 Tgas</td>
+</tr>
+<tr>
+<td>Min tx gas</td>
+<td>20 Tgas</td>
+</tr>
+<tr>
+<td>Reject tx congestion threshold</td>
+<td>0.8 (80%)</td>
+</tr>
+<tr>
+<td>Outgoing receipts usual size limit</td>
+<td>102,400 bytes (100 KiB)</td>
+</tr>
+<tr>
+<td>Outgoing receipts big size limit</td>
+<td>4,718,592 bytes (4.5 MiB)</td>
+</tr>
+</tbody></table>
+<h2>Yield and Async</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Yield timeout</td>
+<td>200 blocks</td>
+</tr>
+<tr>
+<td>Max yield payload size</td>
+<td>1,024 KiB</td>
+</tr>
+</tbody></table>
+<h2>State Witness Limits (Protocol v88)</h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Main storage proof size soft limit</td>
+<td>4,000,000 bytes</td>
+</tr>
+<tr>
+<td>Combined transactions size limit</td>
+<td>4,194,304 bytes (4 MiB)</td>
+</tr>
+<tr>
+<td>New transactions validation state size soft limit</td>
+<td>572,864 bytes</td>
+</tr>
+<tr>
+<td>Per-receipt storage proof size limit</td>
+<td>4,000,000 bytes</td>
+</tr>
+</tbody></table>
+<h2>Testnet Network Config</h2>
+<p>From <code>genesis-testnet/config.json</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>RPC payload max size</td>
+<td>10,485,760 bytes (10 MiB)</td>
+</tr>
+<tr>
+<td>Max peers</td>
+<td>40</td>
+</tr>
+<tr>
+<td>Minimum outbound peers</td>
+<td>5</td>
+</tr>
+<tr>
+<td>Ideal connections</td>
+<td>30–35</td>
+</tr>
+<tr>
+<td>Handshake timeout</td>
+<td>20 seconds</td>
+</tr>
+<tr>
+<td>Ban window</td>
+<td>10,800 seconds (3 hours)</td>
+</tr>
+<tr>
+<td>Peer expiration</td>
+<td>604,800 seconds (7 days)</td>
+</tr>
+</tbody></table>
+<h2>Source</h2>
+<p>These values are derived from:</p>
+<ul>
+<li><code>genesis-testnet/genesis.json</code> (protocol version 88 genesis config)</li>
+<li><code>nearcore/core/parameters/res/runtime_configs/parameters.yaml</code> (base runtime config)</li>
+<li><code>nearcore/core/parameters/src/snapshots/near_parameters__config_store__tests__88.json.snap</code> (protocol v88 snapshot)</li>
+<li><code>nearcore/core/chain-configs/src/lib.rs</code> (chain default constants)</li>
+<li><code>genesis-testnet/config.json</code> (network/RPC config)</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

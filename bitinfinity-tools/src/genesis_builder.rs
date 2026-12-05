@@ -212,7 +212,12 @@ impl GenesisBuilder {
         // 1. Add validator account (uses ed25519 key, has stake)
         let validator_amount = validator.balance_yocto;
         let validator_locked = validator.stake_yocto;
-        total_supply += validator_amount + validator_locked;
+        let validator_total = validator_amount
+            .checked_add(validator_locked)
+            .ok_or("Validator amount+locked overflow in genesis builder")?;
+        total_supply = total_supply
+            .checked_add(validator_total)
+            .ok_or("Total supply overflow in genesis builder")?;
 
         records.push(StateRecord::Account {
             account_id: validator.account_id.clone(),
@@ -237,7 +242,9 @@ impl GenesisBuilder {
         let treasury_account = "near".to_string();
         if treasury_account != validator.account_id {
             let treasury_balance: u128 = 1_000_000_000_000_000_000_000_000; // 1 BIT
-            total_supply += treasury_balance;
+            total_supply = total_supply
+                .checked_add(treasury_balance)
+                .ok_or("Total supply overflow adding treasury")?;
 
             records.push(StateRecord::Account {
                 account_id: treasury_account.clone(),

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RPC Integration Playbook — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>rpc-integration-playbook.html</span> &nbsp;·&nbsp; <a href="rpc-integration-playbook.md">View source .md</a></nav>
+    <article class="md">
+<h1>RPC Integration Playbook</h1>
+<p>This playbook is for wallet and service developers integrating with <code>bitinfinity-btcrpc</code>.</p>
+<h2>Endpoint Model</h2>
+<p><code>bitinfinity-btcrpc</code> exposes a Bitcoin Core-compatible JSON-RPC endpoint.</p>
+<p>Typical local defaults:</p>
+<ul>
+<li>host: <code>127.0.0.1</code></li>
+<li>port: <code>8332</code> (adapter-side, configurable)</li>
+</ul>
+<h2>Transport and Envelope</h2>
+<ul>
+<li>JSON-RPC 2.0 request/response structure.</li>
+<li>Method and params are validated in the adapter.</li>
+<li>Error codes are compatibility-oriented and documented in <a href="rpc-error-codes.html">RPC Error Codes</a>.</li>
+</ul>
+<h2>Method Compatibility Strategy</h2>
+<p>Methods fall into three buckets:</p>
+<ul>
+<li>Core-like: close behavior to Bitcoin Core semantics.</li>
+<li>Adapted: behavior mapped to account-based/PoS internals.</li>
+<li>Intentional stubs: unsupported by architecture (for example, PoW-only flows).</li>
+</ul>
+<p>See <a href="rpc-compatibility-matrix.html">RPC Compatibility Matrix</a>.</p>
+<h2>Wallet Lifecycle Expectations</h2>
+<p>Wallet-scoped calls require a loaded wallet context.</p>
+<p>Typical flow:</p>
+<ol>
+<li><code>createwallet</code> or <code>loadwallet</code></li>
+<li>unlock where required (<code>walletpassphrase</code>)</li>
+<li>sign/send methods</li>
+<li>optional <code>walletlock</code></li>
+<li>optional <code>unloadwallet</code></li>
+</ol>
+<p>When wallet context is absent, wallet-scoped calls return <code>-18</code>.</p>
+<h2>PSBT Workflow</h2>
+<p>Supported PSBT method set is adapted for Bitcoin Infinity execution.</p>
+<p>Canonical flow:</p>
+<ol>
+<li><code>createpsbt</code></li>
+<li><code>walletprocesspsbt</code></li>
+<li><code>finalizepsbt</code></li>
+<li><code>sendrawtransaction</code> or equivalent send path</li>
+</ol>
+<p>Operational notes:</p>
+<ul>
+<li>malformed base64/PSBT structures map to decode/format errors</li>
+<li>locked wallet flows return lock-state errors</li>
+<li>mismatch guards are implemented for combine/join paths</li>
+</ul>
+<h2>Patoshi Owner Operations</h2>
+<p>The v89 design applies to v2 lock records created at genesis. Legacy v1 locks lack owner evidence and fail closed under v89. Genesis requires each funded snapshot address matched by the CSV to be canonical mainnet P2PKH or P2WPKH, the address types supported by the owner RPC and offline signer. For each authorized operation, a separate funded Bitcoin Infinity wallet submits the transaction and pays the fee in BIT.</p>
+<table>
+<thead>
+<tr>
+<th>RPC method</th>
+<th>Positional parameters</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>getpatoshistatus</code></td>
+<td><code>[address]</code></td>
+<td>Read <code>domain_hex</code>, <code>next_nonce</code>, and <code>unlock_at_ns</code>. The deadline is a nanosecond timestamp encoded as a decimal string, or <code>null</code> before scheduling.</td>
+</tr>
+<tr>
+<td><code>patoshiunlock</code></td>
+<td><code>[address, fee_payer, nonce, signature_base64]</code></td>
+<td>Submit an owner-authorized unlock request. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps.</td>
+</tr>
+<tr>
+<td><code>patoshistake</code></td>
+<td><code>[address, fee_payer, nonce, stake_yocto_decimal_string, validator_ed25519_key, signature_base64]</code></td>
+<td>Submit an owner-authorized stake request. Pass the amount as a decimal string in yoctoBIT and the validator key as <code>ed25519:&lt;base58&gt;</code>.</td>
+</tr>
+</tbody></table>
+<p>Patoshi stake proofs authorize an Ed25519 validator key. Once a lock expires, a qualifying Bitcoin account can enroll for v90 hybrid signing. The runtime rejects sponsored Patoshi stake and unlock operations on an account already enrolled for hybrid signing.</p>
+<p>Use the domain and nonce from <code>getpatoshistatus</code> to sign offline with the original address&#39;s private key in a local Wallet Import Format (WIF) file. For an unlock request, run:</p>
+<pre><code class="language-bash">bitinfinity-btcrpc sign-patoshi --address ADDRESS --domain DOMAIN_HEX \
+  --nonce NONCE --wif-file FILE
+</code></pre>
+<p>To authorize staking, include the specific stake amount and validator key:</p>
+<pre><code class="language-bash">bitinfinity-btcrpc sign-patoshi --address ADDRESS --domain DOMAIN_HEX \
+  --nonce NONCE --wif-file FILE --stake-yocto AMOUNT --validator-key KEY
+</code></pre>
+<p>With the fee-payer wallet loaded and unlocked, submit the corresponding RPC with the owner&#39;s Base64 signature and <code>next_nonce</code> as a JSON integer. Keep the WIF file on the offline signing system. <a href="tokenomics-and-governance.html#patoshi-floor-policy">Patoshi floor policy</a></p>
+<h2>Mempool and State Observability</h2>
+<p>Mempool APIs are adapter-backed and reflect pending state model semantics.</p>
+<ul>
+<li><code>getrawmempool</code></li>
+<li><code>getmempoolentry</code></li>
+<li><code>getmempoolancestors</code></li>
+<li><code>getmempooldescendants</code></li>
+</ul>
+<p>Use these for operational monitoring, but treat semantics as adapted rather than byte-for-byte Bitcoin Core internals.</p>
+<h2>Recommended Client-Side Hardening</h2>
+<ul>
+<li>retry idempotent read methods with bounded backoff</li>
+<li>classify errors by code (<code>-28</code>, <code>-22</code>, <code>-18</code>, <code>-13</code>, etc.)</li>
+<li>avoid silent fallback across wallet contexts</li>
+<li>enforce strict JSON types for numeric fields</li>
+</ul>
+<h2>Integration Test Checklist</h2>
+<ul>
+<li>valid/invalid JSON-RPC envelope handling</li>
+<li>method-not-found behavior</li>
+<li>wallet loaded/unloaded transitions</li>
+<li>lock-state handling for signing flows</li>
+<li>PSBT malformed payload rejection</li>
+<li>mempool request behavior for missing txids</li>
+</ul>
+<h2>Incident Diagnostics</h2>
+<p>If integration fails in production-like environments:</p>
+<ol>
+<li>capture full request/response JSON (with sensitive values redacted)</li>
+<li>verify adapter version/commit</li>
+<li>check backend readiness (<code>-28</code> patterns)</li>
+<li>validate wallet state transitions before sign/send calls</li>
+<li>compare behavior against matrix and error-code docs</li>
+</ol>
+<h2>Remote RPC over hybrid TLS 1.3</h2>
+<p>Use the repository&#39;s <a href="../deploy/Caddyfile">Caddyfile</a> with Caddy 2.11 or newer.
+Set <code>BTC_RPC_HOST</code> to the client-facing DNS name. Keep
+<code>BTC_RPC_ADDR=127.0.0.1:8332</code> and configure RPC cookies or <code>BTC_RPC_USER</code> and
+<code>BTC_RPC_PASS</code>. Leave <code>BTC_RPC_NOAUTH</code> unset. Limit access to the proxy listener
+with your network firewall or private network, especially for wallet RPCs.</p>
+<pre><code class="language-sh">BTC_RPC_HOST=rpc.example.com caddy validate --config deploy/Caddyfile --adapter caddyfile
+BTC_RPC_HOST=rpc.example.com caddy run --config deploy/Caddyfile --adapter caddyfile
+</code></pre>
+<p>Both endpoints must support <code>X25519MLKEM768</code>. Confirm the negotiated group
+with each client you intend to use. Use this command with OpenSSL 3.5 or newer.</p>
+<pre><code class="language-sh">openssl s_client -connect rpc.example.com:443 -servername rpc.example.com \
+  -tls1_3 -groups X25519MLKEM768 -verify_return_error -verify_hostname rpc.example.com -brief &lt;/dev/null
+</code></pre>
+<p>Keep <code>NEAR_RPC_URL=http://127.0.0.1:3030</code> when both services share a host.
+For separate hosts, run <a href="../deploy/Caddyfile.near-rpc">Caddyfile.near-rpc</a> on the
+node host and <a href="../deploy/Caddyfile.near-client">Caddyfile.near-client</a> as a second
+Caddy service on the adapter host. Pass <code>--adapter caddyfile</code> and set
+<code>NEAR_RPC_HOST</code> to the node&#39;s private DNS name on both hosts. The adapter uses
+<code>NEAR_RPC_URL=http://127.0.0.1:3031</code>. The node listens on loopback for HTTP and
+its TLS proxy should accept connections only from the adapter host. The client
+proxy verifies the node&#39;s certificate against the system trust store and
+requires the hybrid key exchange. For a private CA, install its root certificate
+on the adapter host and configure the origin proxy to present a certificate for <code>NEAR_RPC_HOST</code>. Hybrid TLS protects the transport. The chain
+verifies signatures on transactions independently.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>
