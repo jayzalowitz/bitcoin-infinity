@@ -947,7 +947,7 @@ impl SecretKey {
                     arr
                 } else {
                     // Hash arbitrary-length input to 32B instead of panicking
-                    let hash = near_crypto::hashlib::sha256(data);
+                    let hash = sha2::Sha256::digest(data);
                     let mut arr = [0u8; 32];
                     arr.copy_from_slice(&hash);
                     arr

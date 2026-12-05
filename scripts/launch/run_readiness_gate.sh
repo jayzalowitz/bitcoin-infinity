@@ -329,7 +329,7 @@ check_site_launch_channels() {
     "Join Launch Updates Mailing List"
     "launch-updates@bitcoininfinity.io"
     "https://github.com/jayzalowitz/bitcoin-infinity"
-    "technical-whitepaper.md"
+    "technical-whitepaper"
   )
 
   if [[ ! -f "$site_file" ]]; then

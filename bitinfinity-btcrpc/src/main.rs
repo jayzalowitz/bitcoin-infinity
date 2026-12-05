@@ -19205,6 +19205,8 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
         let state = RpcState::new("bitinfinity-testnet".to_string(), "test".to_string(), url);
         runtime.block_on(async {
+            *state.wallet_unlock_until.write().await =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
             *state.wallet_loaded.write().await = true;
 
             // getcontractcode: missing -> -32602; mock -> Ok code_hash/has_code
@@ -19875,6 +19877,8 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
         let state = RpcState::new("bitinfinity-testnet".to_string(), "test".to_string(), url);
         runtime.block_on(async {
+            *state.wallet_unlock_until.write().await =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
             *state.wallet_loaded.write().await = true;
             // listdescriptors returns keystore-derived descriptors
             let _addr = handle_getnewaddress(
