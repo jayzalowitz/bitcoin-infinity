@@ -22,8 +22,6 @@ clap = { workspace = true }
 
 # HTTP server
 axum = "0.7"
-tower = "0.4"
-tower-http = { version = "0.5", features = ["cors"] }
 
 # HTTP client for nearcore RPC
 reqwest = { version = "0.12", features = ["json"] }
@@ -31,6 +29,7 @@ reqwest = { version = "0.12", features = ["json"] }
 # Address encoding
 bs58 = { workspace = true }
 ripemd = { workspace = true }
+subtle = "2"
 
 # Random number generation
 rand = "0.8"
@@ -41,13 +40,13 @@ chacha20poly1305 = "0.10"
 # Base64 encoding for NEAR transaction submission
 base64 = "0.22"
 
-# Error handling
-anyhow = "1.0"
-thiserror = "1.0"
 near-account-id = { path = "../near-account-id" }
 
 # Time
 jiff = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
 
 [[bin]]
 name = "bitinfinity-btcrpc"

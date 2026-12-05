@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Infinity Technical Whitepaper — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>technical-whitepaper.html</span> &nbsp;·&nbsp; <a href="technical-whitepaper.md">View source .md</a></nav>
+    <article class="md">
+<h1>Bitcoin Infinity Technical Whitepaper</h1>
+<p>Version: 0.1<br>Originally published March 4, 2026. Updated for the proposed v89 and v90 protocol changes.</p>
+<h2>Abstract</h2>
+<p>Bitcoin Infinity is a Layer 1 protocol that maps Bitcoin address ownership into a smart-contract-capable execution environment built on a high-performance PoS runtime. The core objective is operational continuity for Bitcoin holders: the same Bitcoin private keys can authorize transactions on Bitcoin Infinity, with account-based state and WebAssembly contract execution.</p>
+<p>This whitepaper documents the implemented architecture, launch constraints, and current security/economic controls as represented in the repository.</p>
+<h2>1. Design Goals</h2>
+<ol>
+<li>Preserve Bitcoin holder control continuity.<ul>
+<li>No claim contract.</li>
+<li>No bridging prerequisite.</li>
+<li>Account IDs are Bitcoin addresses.</li>
+</ul>
+</li>
+<li>Preserve hard-supply invariants.<ul>
+<li>A lifetime cap of 21 million BIT is a design goal.</li>
+</ul>
+</li>
+<li>Add smart contract execution and validator economics.<ul>
+<li>Account-based state and contract calls via the execution runtime.</li>
+</ul>
+</li>
+<li>Keep launch process auditable and reproducible.<ul>
+<li>Deterministic genesis checks.</li>
+<li>Snapshot-to-genesis supply reconciliation checks.</li>
+<li>Evidence bundle and rehearsal artifacts.</li>
+</ul>
+</li>
+</ol>
+<h2>2. Architecture Overview</h2>
+<p>Bitcoin Infinity consists of three principal layers:</p>
+<ol>
+<li>Runtime and protocol layer<ul>
+<li>Transaction verification.</li>
+<li>State transitions.</li>
+<li>Validator-driven consensus/finality.</li>
+</ul>
+</li>
+<li>Bitcoin compatibility layer<ul>
+<li>Bitcoin-address account identity support.</li>
+<li>secp256k1 signature validation and recovery path.</li>
+<li>Bitcoin-like JSON-RPC compatibility surface.</li>
+</ul>
+</li>
+<li>Genesis and launch tooling layer<ul>
+<li>UTXO-derived genesis generation.</li>
+<li>Optional CSV import of heuristically attributed Patoshi addresses for genesis account tagging.</li>
+<li>Readiness, checklist, evidence, and rehearsal orchestration.</li>
+</ul>
+</li>
+</ol>
+<p>For component map details, see <code>architecture-overview.md</code>.</p>
+<h2>3. Identity and Signature Model</h2>
+<h3>3.1 Account identity</h3>
+<p>Bitcoin Infinity accounts use Bitcoin address strings directly as account IDs. Supported formats and validation are implemented in the forked account-ID validation path.</p>
+<h3>3.2 Authorization</h3>
+<p>Classical Bitcoin-address authorization uses recoverable secp256k1 signatures. Protocol v90 adds opt-in hybrid transaction signatures for eligible accounts. <a href="wallet-operations-guide.html#post-quantum-bitcoin-address-accounts">Enrollment and signing</a></p>
+<h3>3.3 Validator keys</h3>
+<p>Validator operation follows the underlying consensus/runtime requirements and remains separate from end-user Bitcoin-style authorization keys.</p>
+<h2>4. Genesis Construction Model</h2>
+<p>Genesis generation pipeline:</p>
+<ol>
+<li>Parse a UTXO snapshot (or deterministic synthetic fixture in test mode).</li>
+<li>Aggregate balances by supported Bitcoin address type.</li>
+<li>Emit genesis account records and protocol configuration.</li>
+<li>Run deterministic verification:<ul>
+<li>identical input =&gt; identical <code>genesis.json</code> hash.</li>
+</ul>
+</li>
+<li>Run supply verification:<ul>
+<li>internal declared total supply equals computed total across records.</li>
+</ul>
+</li>
+<li>Run snapshot reconciliation:<ul>
+<li>compare genesis satoshi-equivalent supply against <code>bitcoin-cli gettxoutsetinfo total_amount</code>.</li>
+</ul>
+</li>
+</ol>
+<p>Launch scripts expose these checks in reproducible form:</p>
+<ul>
+<li><code>scripts/launch/check_genesis_determinism.sh</code></li>
+<li><code>scripts/launch/check_snapshot_supply_reconciliation.sh</code></li>
+</ul>
+<h2>5. Patoshi and Foundation Controls</h2>
+<p>The Patoshi genesis fix uses the supplied CSV as a set of heuristic labels. Each matching snapshot address keeps its own BIT allocation and authorization identity in newly generated genesis state. Existing-network allocations are outside the scope of genesis generation.</p>
+<p>The v89 runtime design uses v2 locks from new genesis. It protects each tagged account&#39;s genesis floor while locked. The owner signs stake and unlock authorizations, and a separate funded wallet submits them and pays the fees. Unlock takes at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. At epoch transitions, the sweep credits the foundation account&#39;s liquid balance from liquid funds above the floor, subject to the account&#39;s available liquid balance. Validator rewards follow the runtime&#39;s ordinary validator reward rules. See <a href="tokenomics-and-governance.html#patoshi-floor-policy">Patoshi floor policy</a>.</p>
+<p>Launch readiness and external approvals are tracked in <a href="launch-readiness-gates.html">launch readiness gates</a>.</p>
+<h2>6. Economics and Units</h2>
+<h3>6.1 Supply</h3>
+<p>Genesis totals snapshot allocations, configured validator funding, and treasury funding. The epoch reward calculation uses supply, epoch duration, and the configured inflation rate.</p>
+<h3>6.2 Denomination model</h3>
+<ul>
+<li>1 BIT = 10^24 yoctoBIT.</li>
+<li>1 satoshi-equivalent unit maps to 10^16 yoctoBIT.</li>
+</ul>
+<p>Detailed economics and governance references are maintained in <code>tokenomics-and-governance.md</code>.</p>
+<h2>7. Protocol Limits</h2>
+<p>The protocol limits reference lists parameters for the checked-in v88 testnet configuration.</p>
+<p>Key limits:</p>
+<ul>
+<li>Gas limit per chunk: 1,000 Tgas (1 Pgas)</li>
+<li>Max gas burnt per receipt: 300 Tgas</li>
+<li>Max total prepaid gas per transaction: 300 Tgas</li>
+<li>Max contract size: 4 MiB</li>
+<li>Max transaction size: 1.5 MiB</li>
+<li>Max actions per receipt: 100</li>
+<li>Storage cost: 10^19 yocto per byte (~100 KB per 1 BIT)</li>
+</ul>
+<p>Full parameter tables with source references are maintained in <a href="protocol-limits.html"><code>protocol-limits.md</code></a>.</p>
+<h2>8. Performance and Throughput Positioning</h2>
+<p>The March 5, 2026 local single-shard baseline targeted 1,000 TPS for 20 seconds. It recorded a mean chunk-inclusion rate of 621.389 TPS and a peak of 889.315 TPS. Results for other workloads, public-network finality, and multi-shard performance require measurements in their respective configurations. <a href="benchmark-methodology.html">Benchmark methodology</a> · <a href="benchmark-artifacts/release-candidate-20260305T170837Z/summary.json">Raw summary</a></p>
+<h2>9. Security Model and Assurance</h2>
+<p>Security posture is based on layered controls:</p>
+<ol>
+<li>Static and dynamic quality gates in CI:<ul>
+<li>build, test, clippy, format, audit, fuzz smoke.</li>
+</ul>
+</li>
+<li>Dedicated launch gates:<ul>
+<li>checklist parser.</li>
+<li>nightly fuzz health window checks.</li>
+<li>issue #1 core-goal verification.</li>
+<li>deterministic genesis and snapshot reconciliation checks.</li>
+</ul>
+</li>
+<li>Reproducible launch artifact generation:<ul>
+<li>evidence bundles with checksums.</li>
+<li>rehearsal summaries and release manifests.</li>
+</ul>
+</li>
+</ol>
+<p>Threat assumptions and mitigations are documented in <code>security-and-threat-model.md</code>.</p>
+<h2>10. Launch Control Plane</h2>
+<p>Launch process is encoded into scripts so signoff can be re-run on specific commits:</p>
+<ul>
+<li><code>scripts/launch/run_readiness_gate.sh</code></li>
+<li><code>scripts/launch/generate_evidence_bundle.sh</code></li>
+<li><code>scripts/launch/run_launch_rehearsal.sh</code></li>
+<li><code>scripts/launch/generate_release_manifest.sh</code></li>
+</ul>
+<p>These scripts support:</p>
+<ul>
+<li>smoke vs full gate modes.</li>
+<li>optional nightly fuzz health enforcement.</li>
+<li>optional snapshot reconciliation enforcement.</li>
+<li>machine-readable evidence outputs.</li>
+</ul>
+<h2>11. Governance and Operational Boundaries</h2>
+<p>Repository code and docs cover technical launch readiness gates. Several critical gates remain external by design:</p>
+<ul>
+<li>external security audit publication.</li>
+<li>legal signoff for token and Patoshi constraints.</li>
+<li>multisig/foundation governance publication.</li>
+<li>independent validator and public infra readiness.</li>
+</ul>
+<p>The separation between repository-verifiable and external dependencies is tracked in <code>launch-readiness-gates.md</code>.</p>
+<h2>12. Non-Goals (Current Scope)</h2>
+<p>The following are explicitly out of current repository launch scope:</p>
+<ul>
+<li>two-way BTC bridge design and launch.</li>
+<li>Lightning-equivalent payment channel deployment.</li>
+<li>broad non-standard Bitcoin script emulation guarantees.</li>
+<li>consumer wallet UX parity beyond documented tested paths.</li>
+</ul>
+<h2>13. Reproducibility Reference Commands</h2>
+<h3>13.1 Core launch smoke gate</h3>
+<pre><code class="language-bash">./scripts/launch/run_readiness_gate.sh --smoke
+</code></pre>
+<h3>13.2 Deterministic genesis check</h3>
+<pre><code class="language-bash">./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
+</code></pre>
+<h3>13.3 Snapshot supply reconciliation</h3>
+<pre><code class="language-bash">./scripts/launch/check_snapshot_supply_reconciliation.sh --genesis /path/to/genesis.json --txoutsetinfo /path/to/gettxoutsetinfo.json --tolerance-sats 1
+</code></pre>
+<h3>13.4 Evidence and rehearsal generation</h3>
+<pre><code class="language-bash">./scripts/launch/generate_evidence_bundle.sh --mode smoke
+./scripts/launch/run_launch_rehearsal.sh --mode smoke
+</code></pre>
+<h2>14. Document Control</h2>
+<p>This whitepaper is a repository-controlled technical baseline document. It should be updated when any of the following change:</p>
+<ul>
+<li>protocol-level identity/verification behavior.</li>
+<li>supply or emission invariants.</li>
+<li>launch gate logic and required evidence artifacts.</li>
+<li>benchmark claim policy or published throughput interpretation.</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

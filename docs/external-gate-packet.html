@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>External Gate Packet — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>external-gate-packet.html</span> &nbsp;·&nbsp; <a href="external-gate-packet.md">View source .md</a></nav>
+    <article class="md">
+<h1>External Gate Packet</h1>
+<p>This guide covers generating a structured evidence packet for launch checklist gates that require non-repository signoff.</p>
+<p>Target gates:</p>
+<ul>
+<li><code>1</code> external audit report</li>
+<li><code>2</code> high-finding closure/waiver</li>
+<li><code>4</code> 7-day nightly fuzz stability</li>
+<li><code>11</code> validator set + contact matrix</li>
+<li><code>12</code> monitoring/alerting/status-page drill</li>
+<li><code>14</code> legal signoff</li>
+<li><code>15</code> governance + treasury publication</li>
+<li><code>16</code> rollback/abort dry-run with operators</li>
+</ul>
+<h2>Command</h2>
+<pre><code class="language-bash">./scripts/launch/generate_external_gate_packet.sh \
+  --release-version &lt;tag-or-commit&gt; \
+  --launch-window-start &lt;YYYY-MM-DDTHH:MM:SSZ&gt; \
+  --launch-window-end &lt;YYYY-MM-DDTHH:MM:SSZ&gt; \
+  --status-page-url https://status.bitcoininfinity.io \
+  --coordination-channel &quot;#validators-bridge&quot; \
+  --out-file docs/external-gate-packet-mainnet-&lt;date&gt;.md
+</code></pre>
+<h2>Example</h2>
+<pre><code class="language-bash">./scripts/launch/generate_external_gate_packet.sh \
+  --release-version fb54b14a0 \
+  --launch-window-start 2026-03-10T18:00:00Z \
+  --launch-window-end 2026-03-10T22:00:00Z \
+  --status-page-url https://status.bitcoininfinity.io \
+  --coordination-channel &quot;#validators-bridge&quot; \
+  --out-file docs/external-gate-packet-mainnet-2026-03-10.md
+</code></pre>
+<h2>How To Use During Launch</h2>
+<ol>
+<li>Generate packet for the target launch window.</li>
+<li>Assign owners for each external gate section.</li>
+<li>Collect links to final evidence artifacts and signoff records.</li>
+<li>Once evidence is complete, update <code>docs/mainnet-go-no-go-checklist.md</code> gate rows with <code>scripts/launch/update_go_no_go_gate.sh</code>.</li>
+<li>Re-run checklist validation:</li>
+</ol>
+<pre><code class="language-bash">./scripts/launch/check_go_no_go_checklist.sh --file docs/mainnet-go-no-go-checklist.md
+</code></pre>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

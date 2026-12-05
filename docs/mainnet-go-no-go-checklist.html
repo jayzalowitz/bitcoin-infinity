@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mainnet Go / No-Go Checklist — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>mainnet-go-no-go-checklist.html</span> &nbsp;·&nbsp; <a href="mainnet-go-no-go-checklist.md">View source .md</a></nav>
+    <article class="md">
+<h1>Mainnet Go / No-Go Checklist</h1>
+<p>Candidate scope: new chain based on nearcore 2.14.1.</p>
+<p>This checklist is the decision artifact for mainnet launch. A <code>GO</code> decision requires every item below to be explicitly marked complete with owner, evidence, and date.</p>
+<p>Decision status: <code>NO-GO</code>. The new chain needs its own release commit, final genesis hash, validation evidence, and approvers. The March 2026 signoff covered an earlier candidate and launch window. <a href="https://github.com/jayzalowitz/bitcoin-infinity/blob/1565751d9a526d13b944ce3fe97d99eebede042f/docs/mainnet-go-no-go-checklist.md">Historical checklist</a></p>
+<p>Tip: use <code>scripts/launch/prefill_go_no_go_signoff.sh</code> to prefill the signoff block with format-valid launch metadata.
+Tip: use <code>scripts/launch/update_go_no_go_gate.sh</code> to update gate rows with validated owner/evidence/date metadata.
+Tip: use <code>scripts/launch/generate_external_gate_packet.sh</code> to prefill external-gate owner/evidence prompts for gates <code>1/2/4/11/12/14/15/16</code>.</p>
+<h2>Signoff Block</h2>
+<ul>
+<li>Release candidate commit:</li>
+<li>Proposed genesis hash:</li>
+<li>Planned launch window (UTC):</li>
+<li>Final decision: NO-GO</li>
+<li>Decision timestamp (UTC):</li>
+<li>Signoff approvers:</li>
+</ul>
+<h2>Gate Checklist (16 Required Items)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Gate</th>
+<th>Owner</th>
+<th>Status (<code>todo</code>/<code>done</code>)</th>
+<th>Evidence (link/path)</th>
+<th>Completed date (UTC)</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1</td>
+<td>External audit report published with zero open Critical findings</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Zero open High findings or written accepted-risk waiver signed by approvers</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3</td>
+<td>Local launch gate command (<code>./scripts/launch/run_readiness_gate.sh --full</code>) passes on release candidate</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Nightly fuzz matrix has no unresolved crashes for previous 7 days</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5</td>
+<td>Patoshi guard tests and integration validation complete</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Tier 1/Tier 2 RPC compatibility tests pass against release candidate</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7</td>
+<td>Sparrow end-to-end send/receive/PSBT walkthrough validated on testnet</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>8</td>
+<td>Benchmark methodology report and raw artifacts published for release candidate</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Genesis determinism validated (same snapshot -&gt; same hash across reruns)</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>10</td>
+<td>Snapshot block height and supply reconciliation documented</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>11</td>
+<td>Mainnet validator set confirmed (independent operators + contact matrix)</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>12</td>
+<td>Monitoring + alerting + status page tested with simulated failure</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>13</td>
+<td>Incident communication templates pre-filled for launch window</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>14</td>
+<td>Legal review signoff complete (token classification + Patoshi constraints)</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>15</td>
+<td>Foundation governance + treasury controls published (multisig, charter, spending policy)</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>16</td>
+<td>Rollback/abort procedure dry-run completed with validator operators</td>
+<td></td>
+<td>todo</td>
+<td></td>
+<td></td>
+</tr>
+</tbody></table>
+<h2>Decision Rules</h2>
+<ol>
+<li>Any unresolved <code>todo</code> item forces <code>NO-GO</code>.</li>
+<li>Any newly discovered P0/P1 issue during final rehearsal forces <code>NO-GO</code> until remediated and re-verified.</li>
+<li>Waivers are allowed only for non-security items and require named approver signoff plus public rationale.</li>
+<li>Any gate marked <code>done</code> must include Owner, Evidence, and Completed date (UTC) before signoff.</li>
+<li>Evidence entries for <code>done</code> gates must be resolvable repo paths or <code>http(s)</code> links.</li>
+<li>Signoff block format requirements:<ul>
+<li>Release candidate commit: 7-40 char hex SHA<ul>
+<li>must resolve to an existing commit in this repository</li>
+</ul>
+</li>
+<li>Proposed genesis hash: 64-char hex</li>
+<li>Planned launch window: RFC3339 UTC timestamp or <code>start to end</code> RFC3339 UTC range</li>
+<li>Final decision: <code>GO</code> or <code>NO-GO</code></li>
+<li>Decision timestamp: RFC3339 UTC timestamp</li>
+</ul>
+</li>
+<li>A checklist with unresolved gate/signoff requirements cannot declare final decision <code>GO</code> (validator-enforced).</li>
+<li><code>check_go_no_go_checklist.sh --require-go</code> requires final decision field <code>GO</code>.</li>
+</ol>
+<h2>Protocol 90 activation evidence</h2>
+<p>The historical March signoff predates this chain. For a release
+that includes protocol 90, require a completed testnet rehearsal covering both
+Bitcoin-address enrollment and validator rotation. Record finalized positive and
+negative transaction outcomes, mixed-version activation, upgraded stake and
+wallet readiness, propagation and finality measurements, and recovery evidence.
+Use the <a href="validator-operations-runbook.html">validator runbook</a> and the
+<a href="wallet-operations-guide.html">wallet guide</a> to collect evidence for the new
+release candidate before signoff.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

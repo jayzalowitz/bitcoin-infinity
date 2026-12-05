@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wallet Operations Guide — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>wallet-operations-guide.html</span> &nbsp;·&nbsp; <a href="wallet-operations-guide.md">View source .md</a></nav>
+    <article class="md">
+<h1>Wallet Operations Guide</h1>
+<p>This guide summarizes wallet behavior and operational flows when using Bitcoin Core-style RPC against Bitcoin Infinity.</p>
+<h2>Core Principle</h2>
+<p>Your Bitcoin key material remains the identity anchor. Wallet-facing RPC behavior is adapted to Bitcoin Infinity runtime semantics while preserving compatibility where practical.</p>
+<h2>Lifecycle States</h2>
+<p>Wallet context can be in one of these effective states:</p>
+<ul>
+<li>not loaded</li>
+<li>loaded and unlocked</li>
+<li>loaded and locked (for encrypted wallet mode)</li>
+</ul>
+<p>Many signing and send paths require unlocked state.</p>
+<h2>Common Lifecycle Flow</h2>
+<ol>
+<li>Load or create wallet context.</li>
+<li>Unlock wallet (when encryption is enabled).</li>
+<li>Perform signing/sending operations.</li>
+<li>Optionally lock wallet.</li>
+<li>Unload wallet when done.</li>
+</ol>
+<h2>Operational Guardrails</h2>
+<ul>
+<li><code>-18</code> signals missing wallet context.</li>
+<li><code>-13</code> signals locked wallet for operations requiring key use.</li>
+<li><code>-14</code> signals passphrase mismatch.</li>
+<li><code>-15</code> signals encryption/lock state conflict.</li>
+</ul>
+<p>For full mapping see <a href="rpc-error-codes.html">RPC Error Codes</a>.</p>
+<h2>Transaction Flows</h2>
+<h3>Direct send flows</h3>
+<p>Use direct send methods for simple value movement and straightforward wallet UX.</p>
+<h3>PSBT flows</h3>
+<p>Use PSBT flows for hardware-signing, multi-step reviews, or advanced transaction assembly:</p>
+<ul>
+<li><code>createpsbt</code></li>
+<li><code>walletprocesspsbt</code></li>
+<li><code>finalizepsbt</code></li>
+</ul>
+<h2>Key Hygiene</h2>
+<ul>
+<li>never log raw private key material</li>
+<li>avoid passphrase persistence in shell history</li>
+<li>keep wallet unlock windows minimal</li>
+<li>isolate automation credentials by environment</li>
+</ul>
+<h2>Operational Checks Before Production Use</h2>
+<ul>
+<li>validate wallet load/unload behavior under restarts</li>
+<li>verify lock/unlock behavior across all signing methods in use</li>
+<li>run negative tests for malformed parameters and invalid amounts</li>
+<li>run smoke tests for mempool visibility of submitted transactions</li>
+</ul>
+<h2>Recovery Readiness</h2>
+<p>Prepare for operator mistakes and restarts by documenting:</p>
+<ul>
+<li>wallet alias naming conventions</li>
+<li>unlock procedures</li>
+<li>process ownership and secret storage paths</li>
+<li>rollback plan for deployment config changes</li>
+</ul>
+<h2>Post-quantum Bitcoin-address accounts</h2>
+<p>Protocol version 90 supports hybrid secp256k1 and ML-DSA-65 authorization for
+Bitcoin-address accounts without contract code. Use <code>getquantumstatus</code> to read
+finalized enrollment from the chain. The older <code>addquantumkey</code>,
+<code>removequantumkey</code>, and <code>listquantumkeys</code> RPCs access the adapter&#39;s local
+compatibility registry. They do not change chain state.</p>
+<p>Generate the seed on a signing machine and back it up separately from the
+Bitcoin WIF. The command creates a new private file and prints the public key.
+Keep <code>bitcoin.wif</code> in a private file. Neither secret belongs on the RPC server.</p>
+<pre><code class="language-sh">bitinfinity-btcrpc generate-quantum-key --output wallet.mldsa
+bitinfinity-btcrpc sign-quantum-transfer --operation enroll \
+  --signer &quot;$ADDRESS&quot; --wif-file bitcoin.wif --seed-file wallet.mldsa \
+  --nonce &quot;$NEXT_NONCE&quot; --block-hash &quot;$FINAL_NEAR_BLOCK_HASH&quot;
+</code></pre>
+<p>Read the access-key nonce and final block hash from the nearcore
+<code>view_access_key</code> query. For an address without a registered key, use the next
+nonce in the current block-height nonce range. For example, start at
+<code>final_block_height * 1000000 + 1</code> and refresh the final block before retrying.
+Submit the command&#39;s base64 output as the first parameter to the authenticated
+<code>submitquantumtransaction</code> RPC. Check the finalized outcome and then confirm
+that <code>getquantumstatus</code> reports <code>enforcement_active: true</code> before relying on the
+new protection.</p>
+<ul>
+<li>To transfer, use <code>--operation spend --receiver &quot;$DESTINATION&quot; --amount-yocto &quot;$AMOUNT&quot;</code>.
+One satoshi equals 10,000,000,000,000,000 yoctoBIT. Fetch a fresh nonce and block hash.</li>
+<li>To rotate the ML-DSA key, create a second seed file and use <code>--operation rotate --replacement-seed-file replacement.mldsa</code> with the current seed and the
+original WIF. Keep both seeds until the new commitment is finalized.</li>
+<li>Enrollment changes authorization for the whole account. Standard Bitcoin raw
+transactions and delegated transactions cannot carry the second signature.
+Enrolled accounts also reject contract installation because contracts can move
+their own funds through promises. The testnet signing command supports transfers
+and key updates. Keep recoverable backups of both signing keys before enrollment.</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

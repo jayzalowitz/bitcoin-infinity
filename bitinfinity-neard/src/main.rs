@@ -246,19 +246,60 @@ fn ensure_key_file(
     key_path: &Path,
     account_id: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let write_secure = |path: &Path, data: &[u8]| -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(unix)]
+        {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)?;
+            file.write_all(data)?;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, data)?;
+            Ok(())
+        }
+    };
+
     if !key_path.exists() {
         if root_path.exists() {
-            std::fs::copy(root_path, key_path)?;
+            let data = std::fs::read(root_path)?;
+            write_secure(key_path, &data)?;
         } else {
             let generated = keys::generate_key_file(account_id);
             let json = serde_json::to_string_pretty(&generated)?;
-            std::fs::write(key_path, json)?;
+            write_secure(key_path, json.as_bytes())?;
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            let _ = std::fs::set_permissions(key_path, std::fs::Permissions::from_mode(0o600));
         }
     }
 
     // Keep root-level copies for compatibility with existing tooling.
     if !root_path.exists() {
-        std::fs::copy(key_path, root_path)?;
+        let data = std::fs::read(key_path)?;
+        write_secure(root_path, &data)?;
+    } else {
+        #[cfg(unix)]
+        {
+            let _ = std::fs::set_permissions(root_path, std::fs::Permissions::from_mode(0o600));
+        }
     }
 
     Ok(())
@@ -379,9 +420,20 @@ fn load_records_payload(path: &Path) -> Result<Vec<Value>, Box<dyn std::error::E
 
 fn validate_record_account_ids(records: &[Value]) -> Result<(), Box<dyn std::error::Error>> {
     for (idx, record) in records.iter().enumerate() {
-        if let Some(account_id) = extract_record_account_id(record) {
-            AccountId::validate(account_id)
-                .map_err(|e| format!("Invalid account_id at record {idx}: {account_id} ({e})"))?;
+        match extract_record_account_id(record) {
+            Some(account_id) => {
+                AccountId::validate(account_id).map_err(|e| {
+                    format!("Invalid account_id at record {idx}: {account_id} ({e})")
+                })?;
+            }
+            None => {
+                // SECURITY: fail closed on unknown record shapes instead of silently skipping
+                return Err(format!(
+                    "Unknown record shape at index {}: missing account_id (failing closed)",
+                    idx
+                )
+                .into());
+            }
         }
     }
     Ok(())
@@ -757,5 +809,668 @@ mod tests {
         ];
 
         validate_record_account_ids(&records).unwrap();
+    }
+
+    fn tmp_dir(suffix: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "bitinfinity-test-{}-{}-{}",
+            std::process::id(),
+            suffix,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn account_record(account_id: &str, amount: &str, locked: &str) -> Value {
+        serde_json::json!({
+            "Account": {
+                "account_id": account_id,
+                "account": {
+                    "amount": amount,
+                    "locked": locked,
+                    "code_hash": "11111111111111111111111111111111",
+                    "storage_usage": 0
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn test_extract_record_account_id_all_variants() {
+        let cases: Vec<(Value, &str)> = vec![
+            (
+                serde_json::json!({"Account": {"account_id": "a.near"}}),
+                "a.near",
+            ),
+            (
+                serde_json::json!({"AccessKey": {"account_id": "b.near"}}),
+                "b.near",
+            ),
+            (
+                serde_json::json!({"Data": {"account_id": "c.near"}}),
+                "c.near",
+            ),
+            (
+                serde_json::json!({"Contract": {"account_id": "d.near"}}),
+                "d.near",
+            ),
+            (
+                serde_json::json!({"ReceivedData": {"account_id": "e.near"}}),
+                "e.near",
+            ),
+            (
+                serde_json::json!({"GasKeyNonce": {"account_id": "f.near"}}),
+                "f.near",
+            ),
+        ];
+        for (record, expected) in &cases {
+            assert_eq!(
+                extract_record_account_id(record),
+                Some(*expected),
+                "record: {record}"
+            );
+        }
+        // Unknown variant, missing field, non-object shapes -> None (fail-closed upstream).
+        assert_eq!(
+            extract_record_account_id(&serde_json::json!({"Foo": {"account_id": "x.near"}})),
+            None
+        );
+        assert_eq!(
+            extract_record_account_id(&serde_json::json!({"Account": {"other": 1}})),
+            None
+        );
+        assert_eq!(extract_record_account_id(&serde_json::json!({})), None);
+        assert_eq!(extract_record_account_id(&serde_json::json!([])), None);
+        assert_eq!(
+            extract_record_account_id(&serde_json::json!("not-an-object")),
+            None
+        );
+        assert_eq!(
+            extract_record_account_id(&serde_json::json!({"Account": {"account_id": 123}})),
+            None,
+            "non-string account_id yields None"
+        );
+    }
+
+    #[test]
+    fn test_validate_record_account_ids_fail_closed() {
+        // Unknown shape must error, not be silently skipped.
+        let unknown = vec![serde_json::json!({"FutureVariant": {"account_id": "x.near"}})];
+        let err = validate_record_account_ids(&unknown).unwrap_err();
+        assert!(
+            err.to_string().contains("Unknown record shape"),
+            "got: {err}"
+        );
+
+        let empty_obj = vec![serde_json::json!({})];
+        assert!(validate_record_account_ids(&empty_obj)
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown record shape"));
+
+        let non_obj = vec![serde_json::json!(42)];
+        assert!(validate_record_account_ids(&non_obj).is_err());
+
+        // Invalid account ID surfaces the validation error.
+        let invalid = vec![account_record("INVALID ID WITH SPACES!", "1", "0")];
+        let err = validate_record_account_ids(&invalid).unwrap_err();
+        assert!(err.to_string().contains("Invalid account_id"), "got: {err}");
+
+        // Empty input is valid (nothing to validate).
+        assert!(validate_record_account_ids(&[]).is_ok());
+
+        // One bad record among good ones still fails closed.
+        let mixed = vec![
+            account_record("good.near", "1", "0"),
+            serde_json::json!({"Nope": {}}),
+        ];
+        assert!(validate_record_account_ids(&mixed).is_err());
+    }
+
+    #[test]
+    fn test_account_record_supply_success_and_zero() {
+        // Account: amount + locked.
+        assert_eq!(
+            account_record_supply(&account_record("x.near", "100", "23")).unwrap(),
+            123
+        );
+        assert_eq!(
+            account_record_supply(&account_record("x.near", "0", "0")).unwrap(),
+            0
+        );
+
+        // Non-Account records contribute zero supply.
+        assert_eq!(
+            account_record_supply(&serde_json::json!({"AccessKey": {"account_id": "x.near"}}))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            account_record_supply(&serde_json::json!({"Data": {"account_id": "x.near"}})).unwrap(),
+            0
+        );
+        assert_eq!(account_record_supply(&serde_json::json!({})).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_account_record_supply_errors_and_overflow() {
+        let missing_amount = serde_json::json!({
+            "Account": {"account": {"locked": "0"}}
+        });
+        assert_eq!(
+            account_record_supply(&missing_amount).unwrap_err(),
+            "Account record missing amount string"
+        );
+        let missing_locked = serde_json::json!({
+            "Account": {"account": {"amount": "5"}}
+        });
+        assert_eq!(
+            account_record_supply(&missing_locked).unwrap_err(),
+            "Account record missing locked string"
+        );
+        let non_string_amount = serde_json::json!({
+            "Account": {"account": {"amount": 5, "locked": "0"}}
+        });
+        assert_eq!(
+            account_record_supply(&non_string_amount).unwrap_err(),
+            "Account record missing amount string"
+        );
+        let bad_amount = account_record("x.near", "not-a-number", "0");
+        assert!(account_record_supply(&bad_amount)
+            .unwrap_err()
+            .contains("Invalid Account amount"));
+        let bad_locked = account_record("x.near", "10", "oops");
+        assert!(account_record_supply(&bad_locked)
+            .unwrap_err()
+            .contains("Invalid Account locked"));
+        // amount + locked overflow.
+        let overflow = account_record("x.near", &u128::MAX.to_string(), "1");
+        assert_eq!(
+            account_record_supply(&overflow).unwrap_err(),
+            "overflow computing Account amount + locked"
+        );
+        // Non-object Account payloads are treated as non-Account (zero).
+        let weird = serde_json::json!({"Account": "oops"});
+        assert_eq!(account_record_supply(&weird).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_load_records_payload_error_paths() {
+        let dir = tmp_dir("badpayload");
+        let path = dir.join("records.json");
+        // Invalid JSON.
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(load_records_payload(&path).is_err());
+        // Top-level string.
+        std::fs::write(&path, "\"hello\"").unwrap();
+        assert!(load_records_payload(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("expected JSON array/object"));
+        // Object without records key.
+        std::fs::write(&path, r#"{"other": []}"#).unwrap();
+        assert!(load_records_payload(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("expected array or object"));
+        // Object with non-array records.
+        std::fs::write(&path, r#"{"records": 42}"#).unwrap();
+        assert!(load_records_payload(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("records must be an array"));
+        // Missing file.
+        assert!(load_records_payload(&dir.join("absent.json")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_genesis(home: &Path, total_supply: &str, records: Vec<Value>) {
+        let genesis = serde_json::json!({
+            "chain_id": "bitinfinity-testnet",
+            "total_supply": total_supply,
+            "records": records,
+            "validators": []
+        });
+        std::fs::write(
+            home.join("genesis.json"),
+            serde_json::to_string_pretty(&genesis).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn read_genesis(home: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(home.join("genesis.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn test_merge_genesis_records_success_updates_supply() {
+        let home = tmp_dir("merge-ok");
+        let records_path = home.join("incoming.json");
+        write_genesis(
+            &home,
+            "1000",
+            vec![account_record("existing.near", "1000", "0")],
+        );
+        std::fs::write(
+            &records_path,
+            serde_json::to_string(&[account_record("new.near", "300", "50")]).unwrap(),
+        )
+        .unwrap();
+        merge_genesis_records(&home, &records_path).unwrap();
+        let merged = read_genesis(&home);
+        assert_eq!(merged["records"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["total_supply"].as_str().unwrap(), "1350");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_merge_genesis_records_object_payload_and_zero_supply() {
+        let home = tmp_dir("merge-obj");
+        let records_path = home.join("incoming.json");
+        write_genesis(&home, "500", vec![]);
+        // Object payload with non-Account record (zero supply -> total unchanged).
+        let payload = serde_json::json!({"records": [
+            serde_json::json!({"Data": {"account_id": "d.near", "data": "aGk="}})
+        ]});
+        std::fs::write(&records_path, serde_json::to_string(&payload).unwrap()).unwrap();
+        merge_genesis_records(&home, &records_path).unwrap();
+        let merged = read_genesis(&home);
+        assert_eq!(merged["records"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["total_supply"].as_str().unwrap(), "500");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_merge_genesis_records_checked_add_overflow_total_supply() {
+        let home = tmp_dir("merge-overflow-total");
+        let records_path = home.join("incoming.json");
+        // Existing total near MAX + incoming 1 would overflow.
+        write_genesis(&home, &u128::MAX.to_string(), vec![]);
+        std::fs::write(
+            &records_path,
+            serde_json::to_string(&[account_record("new.near", "1", "0")]).unwrap(),
+        )
+        .unwrap();
+        let err = merge_genesis_records(&home, &records_path).unwrap_err();
+        assert!(err.to_string().contains("overflow"), "got: {err}");
+        // Genesis file must not have been overwritten with a wrapped value.
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_merge_genesis_records_checked_add_overflow_added_supply() {
+        let home = tmp_dir("merge-overflow-fold");
+        let records_path = home.join("incoming.json");
+        write_genesis(&home, "0", vec![]);
+        let max = u128::MAX.to_string();
+        std::fs::write(
+            &records_path,
+            serde_json::to_string(&[
+                account_record("a.near", &max, "0"),
+                account_record("b.near", "1", "0"),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let err = merge_genesis_records(&home, &records_path).unwrap_err();
+        assert!(err.to_string().contains("overflow"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_merge_genesis_records_rejects_missing_file_and_bad_genesis() {
+        let home = tmp_dir("merge-err");
+        // Missing records file.
+        assert!(merge_genesis_records(&home, &home.join("absent.json"))
+            .unwrap_err()
+            .to_string()
+            .contains("not found"));
+        // Missing genesis.json.
+        let records_path = home.join("r.json");
+        std::fs::write(
+            &records_path,
+            serde_json::to_string(&[account_record("x.near", "1", "0")]).unwrap(),
+        )
+        .unwrap();
+        assert!(merge_genesis_records(&home, &records_path).is_err());
+        // Genesis that is not an object.
+        std::fs::write(home.join("genesis.json"), "[]").unwrap();
+        assert!(merge_genesis_records(&home, &records_path)
+            .unwrap_err()
+            .to_string()
+            .contains("expected object"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    fn file_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_key_file_creates_secure_0600_files() {
+        let home = tmp_dir("ensure-secure");
+        let root_node = home.join("node_key.json");
+        let root_validator = home.join("validator_key.json");
+        let keys_dir = home.join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        let key_node = keys_dir.join("node_key.json");
+        let key_validator = keys_dir.join("validator_key.json");
+
+        ensure_key_file(&root_node, &key_node, "node").unwrap();
+        ensure_key_file(&root_validator, &key_validator, "validator.bitinfinity").unwrap();
+
+        for p in [&root_node, &root_validator, &key_node, &key_validator] {
+            assert!(p.exists(), "missing {}", p.display());
+            assert_eq!(file_mode(p), 0o600, "mode of {}", p.display());
+        }
+        // Contents parse as KeyFile with the requested account IDs.
+        let node: keys::KeyFile =
+            serde_json::from_str(&std::fs::read_to_string(&key_node).unwrap()).unwrap();
+        assert_eq!(node.account_id, "node");
+        assert!(node.public_key.starts_with("ed25519:"));
+        let vk: keys::KeyFile =
+            serde_json::from_str(&std::fs::read_to_string(&key_validator).unwrap()).unwrap();
+        assert_eq!(vk.account_id, "validator.bitinfinity");
+        // Root copies mirror the keys-dir copies.
+        assert_eq!(
+            std::fs::read(&root_node).unwrap(),
+            std::fs::read(&key_node).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(&root_validator).unwrap(),
+            std::fs::read(&key_validator).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_key_file_repairs_perms_and_does_not_overwrite() {
+        let home = tmp_dir("ensure-repair");
+        let root_node = home.join("node_key.json");
+        let key_node = home.join("keys").join("node_key.json");
+        ensure_key_file(&root_node, &key_node, "node").unwrap();
+        let original = std::fs::read(&key_node).unwrap();
+
+        // Loosen permissions and confirm a second ensure call fixes them without
+        // rotating the key.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_node, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&root_node, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(file_mode(&key_node), 0o644);
+
+        ensure_key_file(&root_node, &key_node, "node").unwrap();
+        assert_eq!(file_mode(&key_node), 0o600);
+        assert_eq!(file_mode(&root_node), 0o600);
+        assert_eq!(
+            std::fs::read(&key_node).unwrap(),
+            original,
+            "existing key must not rotate"
+        );
+
+        // Root-only key is copied into keys/ on the next ensure call.
+        let home2 = tmp_dir("ensure-root-copy");
+        let root2 = home2.join("node_key.json");
+        let key2 = home2.join("keys").join("node_key.json");
+        let kf = keys::generate_key_file("node");
+        let json = serde_json::to_string_pretty(&kf).unwrap();
+        std::fs::create_dir_all(home2.join("keys")).unwrap();
+        std::fs::write(&root2, &json).unwrap();
+        ensure_key_file(&root2, &key2, "node").unwrap();
+        assert_eq!(std::fs::read(&key2).unwrap(), json.as_bytes());
+        assert_eq!(file_mode(&key2), 0o600);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&home2);
+    }
+
+    #[test]
+    fn test_expand_home_and_resolve_config_path_and_nested_str() {
+        // Absolute paths are returned as-is; relative paths join to home.
+        let home = Path::new("/tmp/bhome");
+        let cfg =
+            serde_json::json!({"genesis_file": "custom.json", "rpc": {"addr": "127.0.0.1:3030"}});
+        assert_eq!(
+            resolve_config_path(home, &cfg, "genesis_file", "genesis.json"),
+            PathBuf::from("/tmp/bhome/custom.json")
+        );
+        let cfg_abs = serde_json::json!({"genesis_file": "/etc/genesis.json"});
+        assert_eq!(
+            resolve_config_path(home, &cfg_abs, "genesis_file", "genesis.json"),
+            PathBuf::from("/etc/genesis.json")
+        );
+        let cfg_missing = serde_json::json!({});
+        assert_eq!(
+            resolve_config_path(home, &cfg_missing, "genesis_file", "genesis.json"),
+            PathBuf::from("/tmp/bhome/genesis.json")
+        );
+        // Nested lookup.
+        assert_eq!(
+            get_nested_str(&cfg, &["rpc", "addr"]),
+            Some("127.0.0.1:3030")
+        );
+        assert_eq!(get_nested_str(&cfg, &["rpc", "missing"]), None);
+        assert_eq!(get_nested_str(&cfg, &["network", "addr"]), None);
+        // expand_home only rewrites "~"-prefixed paths.
+        assert_eq!(
+            expand_home(Path::new("/abs/path")),
+            PathBuf::from("/abs/path")
+        );
+        assert_eq!(
+            expand_home(Path::new("relative/path")),
+            PathBuf::from("relative/path")
+        );
+        let expanded = expand_home(Path::new("~/.bitinfinity"));
+        assert!(
+            !expanded.to_string_lossy().starts_with('~'),
+            "got: {expanded:?}"
+        );
+        assert!(expanded.ends_with(".bitinfinity"));
+    }
+
+    #[test]
+    fn test_patch_config_paths_and_sync_key_files() {
+        let home = tmp_dir("patch-cfg");
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"consensus": {"min_num_peers": 10}, "network": {}}"#,
+        )
+        .unwrap();
+        patch_config_paths(&home).unwrap();
+        let cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            cfg["validator_key_file"].as_str().unwrap(),
+            "keys/validator_key.json"
+        );
+        assert_eq!(cfg["node_key_file"].as_str().unwrap(), "keys/node_key.json");
+        assert_eq!(cfg["genesis_file"].as_str().unwrap(), "genesis.json");
+        assert_eq!(cfg["consensus"]["min_num_peers"].as_u64().unwrap(), 0);
+        // Non-object config is rejected.
+        std::fs::write(home.join("config.json"), "[]").unwrap();
+        assert!(patch_config_paths(&home).is_err());
+
+        // sync_key_files creates both key pairs under keys/.
+        let home2 = tmp_dir("sync-keys");
+        sync_key_files(&home2, "validator.bitinfinity").unwrap();
+        for f in ["node_key.json", "validator_key.json"] {
+            assert!(home2.join("keys").join(f).exists(), "missing keys/{f}");
+            assert!(home2.join(f).exists(), "missing {f}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&home2);
+    }
+
+    #[test]
+    fn test_cmd_keygen_writes_keypair_files() {
+        let home = tmp_dir("keygen");
+        cmd_keygen(&home, "validator.bitinfinity").unwrap();
+        let vk: keys::KeyFile = serde_json::from_str(
+            &std::fs::read_to_string(home.join("keys/validator_key.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vk.account_id, "validator.bitinfinity");
+        assert!(home.join("keys/node_key.json").exists());
+        assert!(home.join("node_key.json").exists());
+        assert!(home.join("validator_key.json").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_ensure_neard_initialized_skips_when_config_present() {
+        let home = tmp_dir("ensure-neard-skip");
+        std::fs::write(home.join("config.json"), "{}").unwrap();
+        std::fs::write(home.join("genesis.json"), "{}").unwrap();
+        ensure_neard_initialized(
+            &home,
+            "bitinfinity-testnet",
+            "validator.bitinfinity",
+            "/definitely/not/a/binary",
+        )
+        .unwrap();
+        let home2 = tmp_dir("ensure-neard-missing");
+        std::fs::write(home2.join("config.json"), "{}").unwrap();
+        assert!(ensure_neard_initialized(
+            &home2,
+            "bitinfinity-testnet",
+            "validator.bitinfinity",
+            "/definitely/not/a/binary"
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&home2);
+    }
+
+    #[test]
+    fn test_cmd_run_requires_config_and_files() {
+        let home = tmp_dir("run-missing");
+        assert!(cmd_run(&home, "/definitely/not/a/binary")
+            .unwrap_err()
+            .to_string()
+            .contains("Missing required file"));
+        std::fs::write(home.join("config.json"), "{}").unwrap();
+        assert!(cmd_run(&home, "/definitely/not/a/binary").is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_cmd_run_exec_failure_is_reported() {
+        let home = tmp_dir("run-exec-fail");
+        std::fs::write(home.join("config.json"), "{}").unwrap();
+        std::fs::write(home.join("genesis.json"), "{}").unwrap();
+        let vk = keys::generate_key_file("validator.bitinfinity");
+        let json = serde_json::to_string_pretty(&vk).unwrap();
+        std::fs::create_dir_all(home.join("keys")).unwrap();
+        std::fs::write(home.join("keys/validator_key.json"), &json).unwrap();
+        std::fs::write(home.join("keys/node_key.json"), &json).unwrap();
+        let err = cmd_run(&home, "/definitely/not/a/binary").unwrap_err();
+        assert!(
+            err.to_string().contains("Failed to exec neard"),
+            "got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_cmd_config_reports_missing_and_present() {
+        let home = tmp_dir("config-cmd");
+        cmd_config(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "network": {"addr": "127.0.0.1:3030"},
+                "rpc": {"addr": "127.0.0.1:3030"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("genesis.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "chain_id": "bitinfinity-testnet",
+                "validators": [{"account_id": "validator.bitinfinity"}],
+                "total_supply": "12345",
+                "records": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let vk = keys::generate_key_file("validator.bitinfinity");
+        let json = serde_json::to_string_pretty(&vk).unwrap();
+        std::fs::create_dir_all(home.join("keys")).unwrap();
+        std::fs::write(home.join("keys/validator_key.json"), &json).unwrap();
+        std::fs::write(home.join("keys/node_key.json"), &json).unwrap();
+        cmd_config(&home).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn test_cmd_init_reuses_existing_config_without_neard() {
+        let home = tmp_dir("init-reuse");
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"consensus": {"min_num_peers": 5}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("genesis.json"),
+            r#"{"total_supply": "0", "records": []}"#,
+        )
+        .unwrap();
+        cmd_init(
+            &home,
+            "bitinfinity-testnet",
+            "validator.bitinfinity",
+            None,
+            None,
+            "/definitely/not/a/binary",
+        )
+        .unwrap();
+        assert!(home.join("keys/validator_key.json").exists());
+        let cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(cfg["consensus"]["min_num_peers"].as_u64().unwrap(), 0);
+        assert!(home.join("data").exists());
+        let src = home.join("src-genesis.json");
+        std::fs::write(
+            &src,
+            r#"{"custom": true, "total_supply": "0", "records": []}"#,
+        )
+        .unwrap();
+        cmd_init(
+            &home,
+            "bitinfinity-testnet",
+            "validator.bitinfinity",
+            Some(&src),
+            None,
+            "/definitely/not/a/binary",
+        )
+        .unwrap();
+        let g: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("genesis.json")).unwrap())
+                .unwrap();
+        assert!(g["custom"].as_bool().unwrap());
+        let missing = home.join("absent-genesis.json");
+        assert!(cmd_init(
+            &home,
+            "bitinfinity-testnet",
+            "validator.bitinfinity",
+            Some(&missing),
+            None,
+            "/definitely/not/a/binary"
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("not found"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

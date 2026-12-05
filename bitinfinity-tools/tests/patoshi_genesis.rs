@@ -32,13 +32,21 @@ impl Drop for TestDir {
 }
 
 fn generate(output: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bitinfinity-tools"))
-        .args(["generate-genesis", "--output-dir"])
+    // Provide a valid ed25519 validator key for genesis generation (required after
+    // placeholder validator key fix that now fails closed).
+    const VALIDATOR_KEY: &str = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bitinfinity-tools"));
+    cmd.args(["generate-genesis", "--output-dir"])
         .arg(output)
         .args(["--genesis-time", GENESIS_TIME])
-        .args(args)
-        .output()
-        .unwrap()
+        .args(["--validator-key", VALIDATOR_KEY]);
+    // Only append args that are not already validator-key
+    for a in args {
+        if *a != "--validator-key" {
+            cmd.arg(a);
+        }
+    }
+    cmd.output().unwrap()
 }
 
 fn assert_success(output: &Output) {

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blog Draft: Patoshi Balance Floor, Governance Constraints, and Launch Reality — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>blog-patoshi-balance-floor-explainer.html</span> &nbsp;·&nbsp; <a href="blog-patoshi-balance-floor-explainer.md">View source .md</a></nav>
+    <article class="md">
+<h1>Blog Draft: Patoshi Balance Floor, Governance Constraints, and Launch Reality</h1>
+<p>Status: Draft for technical and policy review</p>
+<h2>Context</h2>
+<p>The Patoshi label comes from a heuristic attribution of early Bitcoin activity. The genesis fix imports a supplied CSV of these address labels. For each matching snapshot address, it records the full snapshot amount as BIT at that same address. The original address&#39;s key authorizes owner operations. This applies to new genesis files and provides no retroactive redistribution on existing networks. BTC stays on the Bitcoin ledger.</p>
+<h2>Owner authorization and the balance floor</h2>
+<p>The v89 runtime design starts with v2 lock records in new genesis. Owners can authorize staking or request unlock by signing offline. A separate funded wallet submits the operation and pays the transaction fee, so a balance at the floor can still request unlock. Unlock requires at least seven elapsed days from on-chain acceptance, measured by consensus block timestamps. Legacy v1 locks lack owner evidence and fail closed under v89. <a href="rpc-integration-playbook.html#patoshi-owner-operations">Owner operations and RPC signatures</a></p>
+<p>At epoch transitions, the runtime can sweep liquid BIT from locked accounts only to the extent their total balance exceeds the genesis floor. It credits the liquid balance of the foundation account (<code>near</code>). Staking is a separate action, and validator rewards depend on eligibility and performance. <a href="tokenomics-and-governance.html#patoshi-floor-policy">Patoshi floor policy and payout code</a></p>
+<h2>Launch approvals</h2>
+<p>Legal review, foundation governance, and validator coordination are tracked in the launch readiness and go/no-go records. Review evidence against the release candidate and the launch decision it covers. <a href="launch-readiness-gates.html">Launch readiness gates</a> · <a href="mainnet-go-no-go-checklist.html">Mainnet go/no-go checklist</a></p>
+<h2>Engineering Requirements for Patoshi-Sensitive Changes</h2>
+<p>Any Patoshi-sensitive code path should meet:</p>
+<ol>
+<li>deterministic test coverage for allowed and rejected behavior</li>
+<li>explicit error semantics for blocked actions</li>
+<li>no hidden policy toggles without traceable configuration</li>
+<li>evidence capture in launch bundles where behavior affects go/no-go</li>
+</ol>
+<h2>Communications Requirements</h2>
+<p>Public messaging should avoid claims that imply policy completion before external gates are signed:</p>
+<ol>
+<li>describe implemented controls as implemented</li>
+<li>describe legal/governance items as pending when pending</li>
+<li>publish exact references to status docs and checklists</li>
+</ol>
+<h2>Recommended Review Sequence</h2>
+<p>Before launch signoff, review in this order:</p>
+<ol>
+<li><code>technical-whitepaper.md</code></li>
+<li><code>security-and-threat-model.md</code></li>
+<li><code>tokenomics-and-governance.md</code></li>
+<li><code>launch-readiness-gates.md</code></li>
+<li><code>mainnet-go-no-go-checklist.md</code></li>
+</ol>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

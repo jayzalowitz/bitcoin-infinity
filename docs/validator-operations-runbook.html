@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Validator Operations Runbook — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>validator-operations-runbook.html</span> &nbsp;·&nbsp; <a href="validator-operations-runbook.md">View source .md</a></nav>
+    <article class="md">
+<h1>Validator Operations Runbook</h1>
+<p>This runbook is for operators running Bitcoin Infinity nodes in test or production-like environments.</p>
+<h2>Node Lifecycle</h2>
+<h3>Initialize</h3>
+<pre><code class="language-bash">cargo run -p bitinfinity-neard -- init --home ~/.bitinfinity
+</code></pre>
+<h3>Run</h3>
+<pre><code class="language-bash">cargo run -p bitinfinity-neard -- run --home ~/.bitinfinity
+</code></pre>
+<h3>Configuration inspection</h3>
+<pre><code class="language-bash">cargo run -p bitinfinity-neard -- config --home ~/.bitinfinity
+</code></pre>
+<h2>Health Checks</h2>
+<ul>
+<li>process liveness and restart behavior</li>
+<li>RPC reachability</li>
+<li>block production/finality progression</li>
+<li>memory and CPU saturation trends</li>
+<li>error-rate spikes in adapter logs</li>
+</ul>
+<h2>Pre-Deployment Checklist</h2>
+<ol>
+<li>build release binaries</li>
+<li>run local CI parity checks</li>
+<li>validate RPC smoke (wallet lifecycle + send/query)</li>
+<li>validate benchmark runner dry-run</li>
+<li>verify monitoring and log sinks</li>
+</ol>
+<h2>Rollout Strategy</h2>
+<ul>
+<li>canary node first</li>
+<li>validate chain progress and RPC correctness</li>
+<li>stagger remaining nodes</li>
+<li>avoid synchronized restarts across all validators</li>
+</ul>
+<h2>Incident Categories</h2>
+<p>Use standardized public/internal messaging templates from <a href="incident-communication-templates.html">Incident Communication Templates</a>.</p>
+<h3>Backend unavailable</h3>
+<p>Symptoms: repeated readiness errors (<code>-28</code>) from adapter clients.</p>
+<p>Actions:</p>
+<ol>
+<li>verify node process and RPC bindings</li>
+<li>inspect recent deploy/config changes</li>
+<li>restart only affected process first</li>
+</ol>
+<h3>Wallet operation failures</h3>
+<p>Symptoms: lock-state and wallet-context errors (<code>-18</code>, <code>-13</code>, <code>-14</code>, <code>-15</code>).</p>
+<p>Actions:</p>
+<ol>
+<li>verify wallet context lifecycle in calling services</li>
+<li>verify secret/passphrase source validity</li>
+<li>reduce unlock window and retry sequence deterministically</li>
+</ol>
+<h3>Throughput or latency degradation</h3>
+<p>Symptoms: TPS drop, elevated p95/p99 finality delay, queue growth.</p>
+<p>Actions:</p>
+<ol>
+<li>correlate with resource saturation</li>
+<li>inspect mempool/pending transaction trends</li>
+<li>compare against baseline profile artifacts</li>
+<li>run controlled benchmark dry-run before config changes</li>
+</ol>
+<h2>Post-Incident Requirements</h2>
+<ul>
+<li>write timeline and impact summary</li>
+<li>record root cause and concrete remediation</li>
+<li>add regression tests or runbook checks where possible</li>
+<li>link artifacts and logs for future audits</li>
+</ul>
+<h2>Operational Hygiene</h2>
+<ul>
+<li>pin runtime/toolchain versions for releases</li>
+<li>keep benchmark artifacts by timestamp and commit</li>
+<li>avoid committing fuzz runtime outputs</li>
+<li>enforce least-privilege access for node hosts and secrets</li>
+</ul>
+<h2>Protocol 90 post-quantum rotation</h2>
+<p>Start with a disposable testnet. Upgrade all validator and RPC binaries before
+allowing the network to activate protocol 90. Existing validator keys still
+work at protocol 90 until each operator changes their staking key. The checked-in
+testnet genesis starts at version 88 so the activation can be rehearsed.</p>
+<p>Generate the pending staking key in a new file. The command refuses to overwrite
+an existing file and prints the hybrid public key.</p>
+<pre><code class="language-sh">bitinfinity-neard generate-hybrid-validator-key \
+  --account-id &quot;$VALIDATOR_ACCOUNT&quot; --output ./validator-key-pending.json
+</code></pre>
+<p>Submit a <code>Stake</code> action from the validator account or use the staking pool&#39;s
+operator workflow, with the <code>ed25519-ml-dsa-65:</code> public key and the intended stake.
+For a compatible Bitcoin-address staking account, <code>sendneartx</code> accepts this
+public key in <code>validator_key</code> on its <code>stake</code> action. Keep the node identity file
+separate. Use the epoch manager and validator status to time the switch of
+<code>validator_key_file</code> to the key the network expects at the effective epoch.
+Confirm block and chunk production, approvals, finality, and signature
+rejection when either component is invalid. Rotate validators in batches that
+preserve the stake needed for finality.</p>
+<p>Hybrid keys use both Ed25519 and ML-DSA-65 for validator signatures. Migrate the
+account and pool authorities that can replace those keys or change stake. A
+classical full-access key that can replace a hybrid key remains a migration
+blocker. The
+randomness beacon retains the existing Ed25519-derived VRF for compatibility.
+Track its migration separately when planning full post-quantum consensus.</p>
+<p>Before scheduling mainnet activation or a network-wide cutoff, capture testnet
+evidence for account enrollment, rotation, and rejection of classical-only
+spends. Record upgraded validator stake, enrolled balances, wallet and custody
+readiness, and the effect of larger signatures on propagation and finality.
+Practice recovery before activation. After a new protocol version is in use,
+recover with compatible binaries and coordinated governance rather than
+reverting individual nodes to binaries that only understand version 88.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

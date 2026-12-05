@@ -937,8 +937,23 @@ impl SecretKey {
             }
 
             SecretKey::SECP256K1(secret_key) => {
+                // SECURITY: previously panicked via expect on non-32B input.
+                // Now validates length and hashes to 32B if needed to avoid panic
+                // DoS. Callers should still pass a 32-byte digest; we hash
+                // arbitrary data with SHA256 to guarantee 32B for secp256k1.
+                let msg_bytes: [u8; 32] = if data.len() == 32 {
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(data);
+                    arr
+                } else {
+                    // Hash arbitrary-length input to 32B instead of panicking
+                    let hash = near_crypto::hashlib::sha256(data);
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&hash);
+                    arr
+                };
                 let signature = SECP256K1.sign_ecdsa_recoverable(
-                    &secp256k1::Message::from_slice(data).expect("32 bytes"),
+                    &secp256k1::Message::from_slice(&msg_bytes).expect("32 bytes hashed"),
                     secret_key,
                 );
                 let (rec_id, data) = signature.serialize_compact();
@@ -1287,6 +1302,10 @@ impl Signature {
                 }
             }
             (Signature::SECP256K1(signature), PublicKey::SECP256K1(public_key)) => {
+                // Reject high-S (malleable) signatures: enforce low-S like Patoshi path
+                if !signature.check_signature_values(true) {
+                    return false;
+                }
                 // cspell:ignore rsig pdata
                 let rec_id =
                     match secp256k1::ecdsa::RecoveryId::from_i32(i32::from(signature.0[64])) {

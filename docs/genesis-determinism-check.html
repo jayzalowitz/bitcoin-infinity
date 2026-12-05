@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Genesis Determinism Check — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>genesis-determinism-check.html</span> &nbsp;·&nbsp; <a href="genesis-determinism-check.md">View source .md</a></nav>
+    <article class="md">
+<h1>Genesis Determinism Check</h1>
+<p>This guide documents launch gate #9 verification:</p>
+<ul>
+<li>same genesis input -&gt; same <code>genesis.json</code> SHA256 hash across reruns.</li>
+</ul>
+<p>It also runs <code>bitinfinity-tools verify-genesis</code> on each generated file, providing gate #10 supply reconciliation evidence:</p>
+<ul>
+<li><code>declared_total_supply</code> from genesis metadata</li>
+<li><code>computed_total_supply</code> from <code>sum(account.amount + account.locked)</code> using <code>u128</code> arithmetic</li>
+<li>reconciliation status (<code>reconciled=true</code>)</li>
+<li>record counts (account/access-key/data)</li>
+</ul>
+<h2>Run Determinism Check</h2>
+<pre><code class="language-bash"># Default deterministic fixture (synthetic testnet input)
+./scripts/launch/check_genesis_determinism.sh --testnet
+
+# Default deterministic fixture + pinned expected SHA256
+./scripts/launch/check_genesis_determinism.sh --testnet --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
+
+# Explicit deterministic fixture size/time
+./scripts/launch/check_genesis_determinism.sh --testnet --num-accounts 100 --genesis-time 2026-01-01T00:00:00Z
+
+# Emit machine-readable summary
+./scripts/launch/check_genesis_determinism.sh --testnet --json-out /tmp/genesis-determinism.json
+</code></pre>
+<h2>Snapshot Mode (Mainnet Signoff)</h2>
+<pre><code class="language-bash"># Real snapshot verification (same snapshot file, same config, same hash)
+./scripts/launch/check_genesis_determinism.sh --utxo-snapshot /path/to/utxo.dat --genesis-time 2026-01-01T00:00:00Z
+
+# Snapshot + optional CSV of heuristically attributed Patoshi addresses
+./scripts/launch/check_genesis_determinism.sh --utxo-snapshot /path/to/utxo.dat --patoshi-csv /path/to/patoshi.csv --genesis-time 2026-01-01T00:00:00Z
+</code></pre>
+<p>Use the same <code>--patoshi-csv</code> contents for both runs. Use mainnet Bitcoin addresses in the <code>address</code> column, or in the first column for a headerless CSV. Genesis requires each funded snapshot address matched by the CSV to be canonical mainnet P2PKH or P2WPKH. Each tagged account keeps its original address and snapshot-derived BIT allocation.</p>
+<h2>Readiness Integration</h2>
+<p><code>run_readiness_gate.sh</code> runs this checker in smoke/full modes using a deterministic synthetic fixture:</p>
+<pre><code class="language-bash">./scripts/launch/check_genesis_determinism.sh --testnet --num-accounts 100 --chain-id bitinfinity-mainnet --genesis-time 2026-01-01T00:00:00Z --expected-hash 1580e0384c29822594b43348dac5c2aa9d3f5074adf1785f4e842202c7a077d1
+</code></pre>
+<p>The pinned fixture hash catches deterministic-but-unintended genesis output drift in CI and local readiness runs.
+If the fixture hash is intentionally rotated, override the readiness default with <code>GENESIS_FIXTURE_EXPECTED_HASH=&lt;new_sha256&gt;</code>.</p>
+<p>For final launch signoff, run snapshot mode explicitly and attach the JSON/text output to go/no-go records.</p>
+<h2>Direct Supply Reconciliation</h2>
+<p>You can verify any existing genesis artifact directly:</p>
+<pre><code class="language-bash">bitinfinity-tools verify-genesis --genesis /path/to/genesis.json --json-out /tmp/genesis-verify.json
+</code></pre>
+<p>To reconcile against Bitcoin snapshot metadata (<code>gettxoutsetinfo</code>) for launch gate #10 signoff, see <code>snapshot-supply-reconciliation.md</code>.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

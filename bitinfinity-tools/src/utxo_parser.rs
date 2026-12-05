@@ -60,11 +60,12 @@ impl UtxoParser {
     ) -> Result<BTreeMap<String, u64>, Box<dyn std::error::Error>> {
         use txoutset::{ComputeAddresses, Dump};
 
-        let dump = Dump::new(
-            self.path.to_str().unwrap(),
-            ComputeAddresses::Yes(txoutset::Network::Bitcoin),
-        )
-        .map_err(|e| format!("Failed to open UTXO dump: {}", e))?;
+        let path_str = self
+            .path
+            .to_str()
+            .ok_or_else(|| format!("UTXO snapshot path is not valid UTF-8: {:?}", self.path))?;
+        let dump = Dump::new(path_str, ComputeAddresses::Yes(txoutset::Network::Bitcoin))
+            .map_err(|e| format!("Failed to open UTXO dump: {}", e))?;
 
         let mut address_balances: BTreeMap<String, u64> = BTreeMap::new();
         let mut total_utxos: u64 = 0;
@@ -73,7 +74,9 @@ impl UtxoParser {
         let started = Instant::now();
 
         for item in dump {
-            total_utxos += 1;
+            total_utxos = total_utxos
+                .checked_add(1)
+                .ok_or("UTXO count overflow while parsing snapshot")?;
 
             if total_utxos.is_multiple_of(1_000_000) {
                 println!(
@@ -86,7 +89,9 @@ impl UtxoParser {
             }
 
             let sats: u64 = u64::from(item.amount);
-            total_satoshis += sats;
+            total_satoshis = total_satoshis
+                .checked_add(sats)
+                .ok_or("Total satoshis overflow while parsing snapshot")?;
 
             let address = item.address.map(|address| address.to_string()).or_else(|| {
                 // txoutset reconstructs bare P2PK scripts but cannot compute their addresses.
@@ -99,7 +104,10 @@ impl UtxoParser {
             });
             match address {
                 Some(address) => {
-                    *address_balances.entry(address).or_insert(0) += sats;
+                    let entry = address_balances.entry(address).or_insert(0);
+                    *entry = entry
+                        .checked_add(sats)
+                        .ok_or("Per-address balance overflow while parsing snapshot")?;
                 }
                 None => {
                     // OP_RETURN, bare multisig, or other non-standard scripts

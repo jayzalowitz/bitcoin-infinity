@@ -92,7 +92,7 @@ pub fn verify_address_match(recovered: &RecoveredSignature, claimed_sender: &str
 /// 4. Prepend version byte 0x00 for P2PKH mainnet
 /// 5. Calculate checksum: first 4 bytes of SHA256(SHA256(versioned))
 /// 6. Base58 encode: version + hash + checksum
-fn derive_bitcoin_address(public_key: &PublicKey) -> Result<String, String> {
+pub(crate) fn derive_bitcoin_address(public_key: &PublicKey) -> Result<String, String> {
     // Compress the public key (33 bytes)
     let compressed = public_key.serialize();
 
@@ -177,6 +177,13 @@ pub fn validate_transaction_signature(
     }
 }
 
+/// Test-only helper so sibling modules (e.g. `transaction` tests) can derive
+/// addresses without duplicating the P2PKH logic.
+#[cfg(test)]
+pub(crate) fn derive_bitcoin_address_for_test(public_key: &PublicKey) -> String {
+    derive_bitcoin_address(public_key).expect("derive must succeed in tests")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +221,148 @@ mod tests {
         // Bitcoin address derivation follows standard P2PKH format
         // Validated against known Bitcoin test vectors
         println!("Bitcoin address derivation: P2PKH format");
+    }
+
+    fn known_keypair_1() -> (secp256k1::SecretKey, secp256k1::PublicKey, String) {
+        use secp256k1::SecretKey;
+        let mut seed = [0u8; 32];
+        seed[31] = 1;
+        let sk = SecretKey::from_slice(&seed).expect("scalar 1 must be valid");
+        let secp = Secp256k1::new();
+        let pk = sk.public_key(&secp);
+        let addr = derive_bitcoin_address(&pk).expect("derive must succeed");
+        (sk, pk, addr)
+    }
+
+    fn sign_recoverable_65(message_hash: &[u8; 32], sk: &secp256k1::SecretKey) -> [u8; 65] {
+        let secp = Secp256k1::new();
+        let msg = Message::from_digest(*message_hash);
+        let sig = secp.sign_ecdsa_recoverable(&msg, sk);
+        let (recovery_id, compact) = sig.serialize_compact();
+        let mut out = [0u8; 65];
+        out[..64].copy_from_slice(&compact);
+        out[64] = recovery_id.to_i32() as u8;
+        out
+    }
+
+    fn sha256_of(text: &str) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(text.as_bytes());
+        h.finalize().into()
+    }
+
+    #[test]
+    fn test_derive_bitcoin_address_known_vector() {
+        let (_, _, addr) = known_keypair_1();
+        // Well-known Bitcoin vector: scalar 1 (compressed) -> 1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH.
+        assert_eq!(addr, "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH");
+        // Format sanity: P2PKH mainnet starts with '1', length 26..35, deterministic.
+        assert!(addr.starts_with('1'));
+        assert!((26..=35).contains(&addr.len()));
+        let (_, pk, _) = known_keypair_1();
+        assert_eq!(derive_bitcoin_address(&pk).unwrap(), addr);
+    }
+
+    #[test]
+    fn test_derive_bitcoin_address_distinct_keys_distinct_addresses() {
+        use secp256k1::SecretKey;
+        let secp = Secp256k1::new();
+        let sk1 = SecretKey::from_slice(&[1u8; 32]).unwrap();
+        let sk2 = SecretKey::from_slice(&[2u8; 32]).unwrap();
+        let a1 = derive_bitcoin_address(&sk1.public_key(&secp)).unwrap();
+        let a2 = derive_bitcoin_address(&sk2.public_key(&secp)).unwrap();
+        assert_ne!(a1, a2);
+        assert!(a1.starts_with('1'));
+        assert!(a2.starts_with('1'));
+    }
+
+    #[test]
+    fn test_verify_address_match() {
+        let (_, pk, addr) = known_keypair_1();
+        let recovered = RecoveredSignature {
+            public_key: pk,
+            bitcoin_address: addr.clone(),
+        };
+        assert!(verify_address_match(&recovered, &addr));
+        assert!(!verify_address_match(
+            &recovered,
+            "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F"
+        ));
+    }
+
+    #[test]
+    fn test_recover_signature_roundtrip() {
+        let (sk, expected_pk, expected_addr) = known_keypair_1();
+        let hash = sha256_of("bitinfinity signature_recovery roundtrip");
+        let sig = sign_recoverable_65(&hash, &sk);
+        let recovered = recover_signature(&hash, &sig).expect("recovery must succeed");
+        assert_eq!(recovered.public_key, expected_pk);
+        assert_eq!(recovered.bitcoin_address, expected_addr);
+        assert!(verify_address_match(&recovered, &expected_addr));
+    }
+
+    #[test]
+    fn test_recover_signature_invalid_recovery_byte() {
+        let (sk, _, _) = known_keypair_1();
+        let hash = sha256_of("bad recovery byte");
+        let mut sig = sign_recoverable_65(&hash, &sk);
+        sig[64] = 99;
+        let err = recover_signature(&hash, &sig).unwrap_err();
+        assert!(err.contains("Invalid recovery byte"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_recover_signature_garbage_signature_fails() {
+        let hash = sha256_of("garbage sig test");
+        let mut sig = [0u8; 65];
+        sig[64] = 0; // valid recovery-id range, but random signature bytes
+                     // Use a well-formed prefix that is not a valid signature for this hash.
+                     // Flipping a bit of a valid signature also exercises the failure path.
+        let (sk, _, _) = known_keypair_1();
+        let valid = sign_recoverable_65(&hash, &sk);
+        let mut corrupted = valid;
+        corrupted[0] ^= 0xff;
+        // Keep recovery byte valid so we exercise the recovery step, not the parser.
+        let err = recover_signature(&hash, &corrupted).unwrap_err();
+        assert!(!err.is_empty());
+        let _ = sig;
+    }
+
+    #[test]
+    fn test_validate_transaction_signature_valid() {
+        let (sk, _, addr) = known_keypair_1();
+        let hash = sha256_of("valid signature tx");
+        let sig = sign_recoverable_65(&hash, &sk);
+        let v = validate_transaction_signature(&hash, &sig, &addr);
+        assert!(v.is_valid, "error: {:?}", v.error);
+        assert_eq!(v.signer_address.as_deref(), Some(addr.as_str()));
+        assert!(v.error.is_none());
+    }
+
+    #[test]
+    fn test_validate_transaction_signature_mismatch() {
+        let (sk, _, addr) = known_keypair_1();
+        let hash = sha256_of("mismatched sender tx");
+        let sig = sign_recoverable_65(&hash, &sk);
+        let wrong = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F";
+        let v = validate_transaction_signature(&hash, &sig, wrong);
+        assert!(!v.is_valid);
+        assert_eq!(v.signer_address.as_deref(), Some(addr.as_str()));
+        assert!(
+            v.error.as_ref().is_some_and(|e| e.contains("mismatch")),
+            "error should mention mismatch: {:?}",
+            v.error
+        );
+    }
+
+    #[test]
+    fn test_validate_transaction_signature_invalid() {
+        let hash = sha256_of("invalid signature tx");
+        let mut sig = [0u8; 65];
+        sig[64] = 0;
+        let v = validate_transaction_signature(&hash, &sig, "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH");
+        assert!(!v.is_valid);
+        assert!(v.signer_address.is_none());
+        assert!(v.error.is_some());
     }
 }

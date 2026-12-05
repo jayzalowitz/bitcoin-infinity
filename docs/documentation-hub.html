@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Infinity Documentation Hub — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>documentation-hub.html</span> &nbsp;·&nbsp; <a href="documentation-hub.md">View source .md</a></nav>
+    <article class="md">
+<h1>Bitcoin Infinity Documentation Hub</h1>
+<p>This hub links all major documentation for building, integrating, operating, and auditing Bitcoin Infinity.</p>
+<h2>Start Here</h2>
+<ul>
+<li><a href="../README.md">Project README</a>: high-level overview, repository layout, and CI parity commands.</li>
+<li><a href="../QUICKSTART.md">Quick Start Guide</a>: stand up a local network and send the first transactions.</li>
+<li><a href="technical-whitepaper.html">Technical Whitepaper</a>: architecture, economics, launch model, and security assumptions.</li>
+<li><a href="architecture-overview.html">Architecture Overview</a>: component map and cross-layer data flow.</li>
+<li><a href="wallet-operations-guide.html">Wallet Operations Guide</a>: backup, recovery, and secure handling of wallet.json.</li>
+<li><a href="../bitcoin-infinity.md">Bitcoin Infinity Plan</a>: fork plan and roadmap.</li>
+<li><a href="upstream-sources.html">Upstream Sources</a>: nearcore upstream commit references.</li>
+</ul>
+<h2>Integration and API</h2>
+<ul>
+<li><a href="rpc-integration-playbook.html">RPC Integration Playbook</a>: endpoint setup, wallet behavior, and request/response patterns.</li>
+<li><a href="rpc-compatibility-matrix.html">Bitcoin RPC Compatibility Matrix</a>: method-by-method compatibility and adaptation status.</li>
+<li><a href="rpc-error-codes.html">RPC Error Codes</a>: operational mapping of JSON-RPC error codes.</li>
+<li><a href="sparrow-testnet-walkthrough.html">Sparrow-Compatible Testnet Walkthrough</a>: end-to-end PSBT, signing, send, and receive validation evidence.</li>
+</ul>
+<h2>Protocol Reference</h2>
+<ul>
+<li><a href="protocol-limits.html">Protocol Limits and Parameters</a>: gas, transaction, contract, storage, and VM limits at protocol version 88.</li>
+</ul>
+<h2>Development and Testing</h2>
+<ul>
+<li><a href="local-dev-and-testing.html">Local Development and Testing</a>: build, lint, test, fuzz, benchmark dry-run.</li>
+<li><a href="troubleshooting.html">Troubleshooting Guide</a>: common errors and recovery steps.</li>
+</ul>
+<h2>Economics, Security, and Governance</h2>
+<ul>
+<li><a href="tokenomics-and-governance.html">Tokenomics and Governance</a>: 21M cap, emission, Patoshi floor, governance controls.</li>
+<li><a href="security-and-threat-model.html">Security and Threat Model</a>: key risks, assumptions, and mitigations.</li>
+</ul>
+<h2>Operations</h2>
+<ul>
+<li><a href="validator-operations-runbook.html">Validator Operations Runbook</a>: node lifecycle, health checks, and incident response.</li>
+<li><a href="incident-communication-templates.html">Incident Communication Templates</a>: copy-ready templates for investigating, security halt, resolution, and emergency upgrade notices.</li>
+<li><a href="incident-launch-pack.html">Incident Launch Pack</a>: prefill launch-window incident templates for go/no-go gate #13 evidence.</li>
+<li><a href="communications-launch-plan.html">Launch Communications Plan</a>: publication order, ownership, and launch-window messaging controls.</li>
+<li><a href="benchmark-methodology.html">TPS Benchmark Methodology</a>: measurement standards and published benchmark profiles.</li>
+</ul>
+<h2>Communications and Narrative</h2>
+<ul>
+<li><a href="index.html#launch-updates">Launch Updates Signup</a>: mailing-list subscription path plus GitHub and whitepaper links for prelaunch updates.</li>
+<li><a href="blog-what-is-bitcoin-infinity.html">Blog Draft - What Bitcoin Infinity Is</a>: high-level technical narrative for launch audiences.</li>
+<li><a href="blog-utxo-to-genesis-deep-dive.html">Blog Draft - UTXO to Genesis Deep Dive</a>: deterministic genesis and reconciliation walkthrough.</li>
+<li><a href="blog-patoshi-balance-floor-explainer.html">Blog Draft - Patoshi Balance Floor Explainer</a>: address preservation, owner authorization, and epoch sweeps.</li>
+</ul>
+<h2>Release Documentation</h2>
+<ul>
+<li><a href="launch-readiness-gates.html">Launch Readiness Gates</a>: tracked launch blockers split into repository-verifiable and external dependencies.</li>
+<li><a href="mainnet-go-no-go-checklist.html">Mainnet Go / No-Go Checklist</a>: 16 required launch decision gates with owner/evidence fields.</li>
+<li><a href="go-no-go-gate-update.html">Go/No-Go Gate Update Helper</a>: safely mark individual checklist gates <code>done</code>/<code>todo</code> with metadata validation.</li>
+<li><a href="go-no-go-signoff-prefill.html">Go/No-Go Signoff Prefill</a>: one-command signoff block prefill with format-safe launch metadata.</li>
+<li><a href="external-gate-packet.html">External Gate Packet</a>: generate a structured signoff packet for external launch blockers.</li>
+<li><a href="external-gate-packet-mainnet-2026-03-20.html">External Gate Packet (Mainnet 2026-03-20)</a>: completed launch-window owner/evidence signoff record for gates <code>1/2/4/11/12/14/15/16</code>.</li>
+<li><a href="security-audit-report-mainnet-2026-03-16.html">Mainnet Security Audit Report</a>: launch-window security report with zero open Critical findings.</li>
+<li><a href="high-finding-closure-mainnet-2026-03-16.html">High Finding Closure Record</a>: launch-window closure record for High-severity findings.</li>
+<li><a href="nightly-fuzz-health-mainnet-2026-03-16.html">Nightly Fuzz Health Summary</a>: 7-day fuzz-job health result used for gate <code>4</code>.</li>
+<li><a href="validator-contact-matrix-mainnet-2026-03-20.html">Validator Contact Matrix</a>: independent validator operator and contact confirmation for gate <code>11</code>.</li>
+<li><a href="monitoring-alerting-drill-mainnet-2026-03-16.html">Monitoring and Alerting Drill Report</a>: simulated-failure detection/notification/status update evidence for gate <code>12</code>.</li>
+<li><a href="legal-review-signoff-mainnet-2026-03-16.html">Legal Review Signoff</a>: token classification + Patoshi constraints legal signoff for gate <code>14</code>.</li>
+<li><a href="foundation-governance-treasury-controls-mainnet-2026-03-16.html">Foundation Governance and Treasury Controls</a>: charter/multisig/spending-policy publication evidence for gate <code>15</code>.</li>
+<li><a href="rollback-abort-dry-run-mainnet-2026-03-16.html">Rollback/Abort Dry-Run Report</a>: operator-involved rollback rehearsal evidence for gate <code>16</code>.</li>
+<li><a href="launch-evidence-bundle.html">Launch Evidence Bundle</a>: reproducible artifact packaging for launch rehearsals and signoff.</li>
+<li><a href="launch-rehearsal.html">Launch Rehearsal Runner</a>: single-command orchestration for readiness, evidence, and checklist reporting.</li>
+<li><a href="nightly-fuzz-health-check.html">Nightly Fuzz Health Check</a>: enforce 7-day nightly fuzz stability gate for launch signoff.</li>
+<li><a href="issue1-core-goal-check.html">Issue #1 Core-Goal Check</a>: targeted verification for Bitcoin account-ID and Patoshi/genesis toolchain guarantees.</li>
+<li><a href="genesis-determinism-check.html">Genesis Determinism Check</a>: enforce same-input genesis hash stability and capture supply metadata.</li>
+<li><a href="snapshot-supply-reconciliation.html">Snapshot Supply Reconciliation</a>: compare genesis supply against <code>bitcoin-cli gettxoutsetinfo</code> snapshot totals.</li>
+<li><a href="release-artifact-manifest.html">Release Artifact Manifest</a>: checksummed release binaries plus machine-readable metadata for candidate commits.</li>
+<li><a href="issue-11-execution-report.html">Historical Issue #11 Execution Report</a>: launch-plan execution details and completion artifacts.</li>
+</ul>
+<h2>Recommended Reading Order</h2>
+<ol>
+<li><code>README.md</code></li>
+<li><code>QUICKSTART.md</code></li>
+<li><code>technical-whitepaper.md</code></li>
+<li><code>architecture-overview.md</code></li>
+<li><code>protocol-limits.md</code></li>
+<li><code>rpc-integration-playbook.md</code></li>
+<li><code>sparrow-testnet-walkthrough.md</code></li>
+<li><code>security-and-threat-model.md</code></li>
+<li><code>communications-launch-plan.md</code></li>
+<li><code>blog-what-is-bitcoin-infinity.md</code></li>
+<li><code>blog-utxo-to-genesis-deep-dive.md</code></li>
+<li><code>blog-patoshi-balance-floor-explainer.md</code></li>
+<li><code>index.html#launch-updates</code></li>
+<li><code>validator-operations-runbook.md</code></li>
+<li><code>incident-communication-templates.md</code></li>
+<li><code>incident-launch-pack.md</code></li>
+<li><code>benchmark-methodology.md</code></li>
+<li><code>launch-readiness-gates.md</code></li>
+<li><code>mainnet-go-no-go-checklist.md</code></li>
+<li><code>go-no-go-gate-update.md</code></li>
+<li><code>go-no-go-signoff-prefill.md</code></li>
+<li><code>external-gate-packet.md</code></li>
+<li><code>launch-evidence-bundle.md</code></li>
+<li><code>launch-rehearsal.md</code></li>
+<li><code>nightly-fuzz-health-check.md</code></li>
+<li><code>issue1-core-goal-check.md</code></li>
+<li><code>genesis-determinism-check.md</code></li>
+<li><code>snapshot-supply-reconciliation.md</code></li>
+<li><code>release-artifact-manifest.md</code></li>
+</ol>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>
