@@ -97,4 +97,115 @@ mod tests {
         assert_eq!(parsed.public_key, kf.public_key);
         assert_eq!(parsed.secret_key, kf.secret_key);
     }
+
+    #[test]
+    fn test_generate_signing_key_produces_valid_unique_key() {
+        let key1 = generate_signing_key();
+        let key2 = generate_signing_key();
+        // Both must be 32-byte verifying keys and differ with overwhelming probability.
+        assert_eq!(key1.verifying_key().as_bytes().len(), 32);
+        assert_eq!(key2.verifying_key().as_bytes().len(), 32);
+        assert_ne!(
+            key1.verifying_key().as_bytes(),
+            key2.verifying_key().as_bytes(),
+            "two generated signing keys must differ"
+        );
+        // to_keypair_bytes must be 64 bytes and its second half must equal the verifying key.
+        let pair_bytes = key1.to_keypair_bytes();
+        assert_eq!(pair_bytes.len(), 64);
+        assert_eq!(&pair_bytes[32..64], key1.verifying_key().as_bytes());
+        // A SigningKey reconstructed from the seed half must reproduce the same verifying key.
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&pair_bytes[..32]);
+        let reconstructed = SigningKey::from_bytes(&seed);
+        assert_eq!(
+            reconstructed.verifying_key().as_bytes(),
+            key1.verifying_key().as_bytes()
+        );
+    }
+
+    #[test]
+    fn test_generate_key_file_secret_matches_public() {
+        let kf = generate_key_file("vault.bitinfinity");
+        assert_eq!(kf.account_id, "vault.bitinfinity");
+        let pub_bytes = bs58::decode(kf.public_key.strip_prefix("ed25519:").unwrap())
+            .into_vec()
+            .unwrap();
+        let sec_bytes = bs58::decode(kf.secret_key.strip_prefix("ed25519:").unwrap())
+            .into_vec()
+            .unwrap();
+        assert_eq!(pub_bytes.len(), 32);
+        assert_eq!(sec_bytes.len(), 64);
+        // ed25519-dalek keypair layout: seed(32) || public_key(32)
+        assert_eq!(
+            &sec_bytes[32..64],
+            pub_bytes.as_slice(),
+            "secret keypair tail must equal public key"
+        );
+        // Reconstruct signing key from seed and verify it reproduces the public key.
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&sec_bytes[..32]);
+        let signing = SigningKey::from_bytes(&seed);
+        assert_eq!(signing.verifying_key().as_bytes(), pub_bytes.as_slice());
+    }
+
+    #[test]
+    fn test_generate_key_file_unique_per_call() {
+        let a = generate_key_file("same.bitinfinity");
+        let b = generate_key_file("same.bitinfinity");
+        assert_eq!(a.account_id, b.account_id);
+        assert_ne!(a.public_key, b.public_key);
+        assert_ne!(a.secret_key, b.secret_key);
+    }
+
+    #[test]
+    fn test_generate_hybrid_validator_key_file_structure_and_uniqueness() {
+        let account = "validator.bitinfinity";
+        let kf = generate_hybrid_validator_key_file(account);
+        assert_eq!(kf.account_id, account);
+        let prefix = format!("{}:", bitinfinity_pq::VALIDATOR_KEY_TYPE);
+        assert!(kf.public_key.starts_with(&prefix));
+        assert!(kf.secret_key.starts_with(&prefix));
+
+        let pub_hex = kf.public_key.strip_prefix(&prefix).unwrap();
+        let sec_hex = kf.secret_key.strip_prefix(&prefix).unwrap();
+
+        // Public: hex(ed25519_pubkey 32 || ml-dsa pubkey PUBLIC_KEY_LEN)
+        let expected_pub_hex_len = (32 + bitinfinity_pq::PUBLIC_KEY_LEN) * 2;
+        assert_eq!(pub_hex.len(), expected_pub_hex_len);
+        assert!(pub_hex.chars().all(|c| c.is_ascii_hexdigit()));
+        let pub_bytes = hex::decode(pub_hex).unwrap();
+        assert_eq!(pub_bytes.len(), 32 + bitinfinity_pq::PUBLIC_KEY_LEN);
+
+        // Secret: hex(ed25519_keypair 64 || ml-dsa seed 32) = 192 hex chars.
+        let expected_sec_hex_len = (64 + bitinfinity_pq::SEED_LEN) * 2;
+        assert_eq!(sec_hex.len(), expected_sec_hex_len);
+        assert!(sec_hex.chars().all(|c| c.is_ascii_hexdigit()));
+        let sec_bytes = hex::decode(sec_hex).unwrap();
+        assert_eq!(sec_bytes.len(), 64 + bitinfinity_pq::SEED_LEN);
+
+        // ed25519 half of secret must correspond to ed25519 half of public.
+        let pub_ed = &pub_bytes[..32];
+        let sec_ed_keypair = &sec_bytes[..64];
+        assert_eq!(
+            &sec_ed_keypair[32..64],
+            pub_ed,
+            "hybrid secret ed25519 tail must match hybrid public ed25519 half"
+        );
+        // Verify the seed reconstructs the same ed25519 verifying key.
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&sec_ed_keypair[..32]);
+        let signing = SigningKey::from_bytes(&seed);
+        assert_eq!(signing.verifying_key().as_bytes(), pub_ed);
+
+        // Two generations must differ (fresh entropy for both components).
+        let kf2 = generate_hybrid_validator_key_file(account);
+        assert_ne!(kf.public_key, kf2.public_key);
+        assert_ne!(kf.secret_key, kf2.secret_key);
+        assert_eq!(kf2.account_id, account);
+
+        // Different account IDs are preserved independently.
+        let other = generate_hybrid_validator_key_file("other.bitinfinity");
+        assert_eq!(other.account_id, "other.bitinfinity");
+    }
 }

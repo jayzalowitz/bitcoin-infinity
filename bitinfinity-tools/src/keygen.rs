@@ -44,7 +44,7 @@ pub fn generate_keypair() -> Result<Keypair, Box<dyn std::error::Error>> {
 fn secret_key_to_wif(secret_key: &SecretKey) -> String {
     let mut payload = vec![0x80]; // Version byte for mainnet
     payload.extend_from_slice(&secret_key.secret_bytes());
-    // Note: We're not adding compression flag (0x01) at the end, using uncompressed format
+    payload.push(0x01); // Compressed public key flag (matches derive_p2pkh_address using compressed pubkey)
 
     // Calculate checksum: first 4 bytes of SHA256(SHA256(payload))
     let mut hasher = Sha256::new();
@@ -107,12 +107,15 @@ mod tests {
     fn test_generate_keypair() {
         let keypair = generate_keypair().expect("Failed to generate keypair");
 
-        // Check WIF format: starts with 5, 51-52 chars
+        // Compressed WIF starts with K/L (51-52 chars), uncompressed starts with 5
+        // After fix, we emit compressed WIF (0x01 flag) to match compressed pubkey hash
         assert!(
-            keypair.private_key_wif.starts_with('5')
-                || keypair.private_key_wif.starts_with('K')
+            keypair.private_key_wif.starts_with('K')
                 || keypair.private_key_wif.starts_with('L')
+                || keypair.private_key_wif.starts_with('5'),
+            "WIF must be valid format"
         );
+        // Compressed WIF is 52 chars, uncompressed 51
         assert!(keypair.private_key_wif.len() >= 51 && keypair.private_key_wif.len() <= 52);
 
         // Check Bitcoin address format: starts with 1, 26-35 chars
@@ -132,5 +135,57 @@ mod tests {
 
         assert_ne!(kp1.bitcoin_address, kp2.bitcoin_address);
         assert_ne!(kp1.private_key_wif, kp2.private_key_wif);
+    }
+
+    #[test]
+    fn test_wif_compressed_matches_address_roundtrip() {
+        // Regression test for WIF/address mismatch bug:
+        // Previously secret_key_to_wif emitted uncompressed WIF (no 0x01) while
+        // derive_p2pkh_address used compressed pubkey, so WIF restored a different
+        // address. After fix, both use compressed pubkey.
+        use bitcoin::Network;
+        let secret_bytes = [0x01; 32];
+        let secret_key = SecretKey::from_slice(&secret_bytes).expect("valid test secret");
+        let secp = Secp256k1::new();
+        let pubkey = secret_key.public_key(&secp);
+
+        let wif = secret_key_to_wif(&secret_key);
+        let addr_via_derive = derive_p2pkh_address(&pubkey).expect("derive address");
+
+        // Decode WIF and re-derive address from its secret
+        let decoded = bs58::decode(&wif).into_vec().expect("WIF must decode");
+        // WIF with 0x01 flag: 0x80 | 32 bytes | 0x01 | 4 checksum = 38 bytes total
+        // Without flag: 0x80 | 32 bytes | 4 checksum = 37 bytes
+        assert_eq!(
+            decoded.len(),
+            38,
+            "compressed WIF must be 38 bytes (with 0x01 flag), got {}",
+            decoded.len()
+        );
+        assert_eq!(decoded[33], 0x01, "WIF compression flag must be 0x01");
+
+        let restored_secret = &decoded[1..33];
+        let restored_sk = SecretKey::from_slice(restored_secret).expect("restored secret");
+        let restored_pubkey = restored_sk.public_key(&secp);
+        let restored_addr = derive_p2pkh_address(&restored_pubkey).expect("restored derive");
+
+        assert_eq!(
+            addr_via_derive, restored_addr,
+            "WIF roundtrip must preserve address"
+        );
+        // Cross-check with bitcoin crate's Address::p2pkh (compressed) matches
+        let compressed_pubkey = pubkey.serialize();
+        use bitcoin::hashes::{hash160, Hash as BitcoinHash};
+        let pubkey_hash_bytes: [u8; 20] = {
+            let sha = Sha256::digest(compressed_pubkey);
+            let rip = Ripemd160::digest(sha);
+            rip.into()
+        };
+        let pubkey_hash = hash160::Hash::from_slice(&pubkey_hash_bytes).unwrap();
+        let bitcoin_addr = bitcoin::Address::p2pkh(pubkey_hash, Network::Bitcoin).to_string();
+        assert_eq!(
+            bitcoin_addr, addr_via_derive,
+            "derive_p2pkh_address must match bitcoin::Address::p2pkh"
+        );
     }
 }

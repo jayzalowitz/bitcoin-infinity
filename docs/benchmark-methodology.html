@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Infinity TPS Benchmark Methodology — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>benchmark-methodology.html</span> &nbsp;·&nbsp; <a href="benchmark-methodology.md">View source .md</a></nav>
+    <article class="md">
+<h1>Bitcoin Infinity TPS Benchmark Methodology</h1>
+<p>Status: methodology and runner automation implemented; full-duration and pilot benchmark results published below.</p>
+<p>This document defines how throughput and latency claims are measured for Bitcoin Infinity.</p>
+<h2>Scope</h2>
+<p>The published March 5 runs used a single-shard local network and the native transaction generator. The summary&#39;s average and peak rates come from generator log samples of chunk inclusion. The metrics include separate success and failure counters. A wallet-to-finality latency percentile requires separate timestamped client measurements. <a href="benchmark-artifacts/release-candidate-20260305T170837Z/baseline/neard.log">Baseline log</a> · <a href="benchmark-artifacts/release-candidate-20260305T170837Z/summary.json">Summary</a></p>
+<h2>Reporting Rules</h2>
+<ul>
+<li>Always report single-shard results separately from multi-shard aggregate results.</li>
+<li>Never publish a raw <code>&gt;1M TPS</code> claim without test configuration and raw output.</li>
+<li>Include p50/p95/p99 RPC latency for transaction submission and confirmation.</li>
+<li>Include validator health metrics (missed blocks, epoch transitions, memory and CPU usage).</li>
+</ul>
+<h2>Test Profiles</h2>
+<p>Run these profiles with identical transaction mix and fee settings:</p>
+<ol>
+<li>Baseline: <code>1,000 TPS</code> for <code>60 minutes</code></li>
+<li>Stress: <code>10,000 TPS</code> for <code>30 minutes</code></li>
+<li>Peak stress: <code>50,000 TPS</code> for <code>10 minutes</code></li>
+</ol>
+<p>For each profile, publish:</p>
+<ul>
+<li>target TPS</li>
+<li>achieved TPS</li>
+<li>success rate</li>
+<li>finality latency p50/p95/p99</li>
+<li>validator missed-block rate</li>
+<li>RPC error rate</li>
+</ul>
+<h2>Execution Runner</h2>
+<p>Use <code>scripts/benchmark/run_tps_profiles.sh</code> to run the methodology profiles and collect standardized artifacts.</p>
+<p>Examples:</p>
+<pre><code class="language-bash"># Preview commands only
+./scripts/benchmark/run_tps_profiles.sh --dry-run --skip-build --profile baseline
+
+# Run full methodology suite
+./scripts/benchmark/run_tps_profiles.sh --profile all
+</code></pre>
+<p>Default profile settings in the runner:</p>
+<ul>
+<li><code>baseline</code>: <code>1000 TPS</code> for <code>3600s</code></li>
+<li><code>stress</code>: <code>10000 TPS</code> for <code>1800s</code></li>
+<li><code>peak</code>: <code>50000 TPS</code> for <code>600s</code></li>
+</ul>
+<p>The runner will:</p>
+<ul>
+<li>build benchmark binaries (unless <code>--skip-build</code>),</li>
+<li>write per-profile tx-generator schedules,</li>
+<li>run <code>transactions-generator</code> benchmark workloads,</li>
+<li>scrape node metrics endpoint while the workload runs,</li>
+<li>emit per-profile and aggregate summary outputs, including shutdown diagnostics (<code>schedule_completed_from_log</code>, <code>signal_11_from_log</code>) and normalized status (<code>effective_run_status</code>).</li>
+<li>use controller-enabled schedules by default and gracefully terminate after schedule completion.</li>
+<li>apply timeout in two phases:<ul>
+<li>setup/startup timeout (<code>--startup-timeout</code>, default <code>900s</code>) before schedule starts</li>
+<li>runtime timeout (<code>duration + --run-grace</code>) after schedule starts</li>
+</ul>
+</li>
+<li>exit non-zero if any profile has non-zero <code>effective_run_status</code> (use <code>--allow-nonzero-run-status</code> to override while keeping diagnostics).</li>
+</ul>
+<h2>Transaction mix</h2>
+<p>The March 5 generator settings specify the NativeToken workload. The generator submits transactions directly to the benchmark network. Testing the Bitcoin RPC path, wallet signing, and end-to-end confirmation latency requires a client workload exercising those operations.</p>
+<h2>Required Artifacts</h2>
+<ul>
+<li>Testnet config used (epoch length, shard count, validator count)</li>
+<li>Load-generator source and commit hash</li>
+<li>Raw CSV/JSON output files</li>
+<li>Summary report with plots</li>
+</ul>
+<p>Runner artifact layout:</p>
+<ul>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/git-commit.txt</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/neard.log</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/metrics.csv</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/tx-generator-settings.json</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/config.json</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/genesis.json</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/&lt;profile&gt;/summary.json</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/summary.json</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/summary.csv</code></li>
+<li><code>artifacts/benchmarks/&lt;timestamp&gt;/summary.md</code></li>
+</ul>
+<h2>Publishing Format</h2>
+<p>When publishing benchmark results, use this exact wording pattern:</p>
+<ul>
+<li><code>Single-shard measured throughput: X TPS</code></li>
+<li><code>Estimated aggregate throughput with N shards: Y TPS (assumes linear scaling; measured single-shard baseline above)</code></li>
+</ul>
+<p>This avoids overstating unmeasured performance.</p>
+<h2>Full Methodology Results (2026-02-20)</h2>
+<p>Full profile suite command:</p>
+<ul>
+<li><code>./scripts/benchmark/run_tps_profiles.sh --profile all --skip-build --startup-timeout 1200 --run-grace 180 --metrics-interval 5 --out-dir artifacts/benchmarks/full-methodology-20260220T191500Z</code></li>
+</ul>
+<p>Aggregate diagnostics:</p>
+<ul>
+<li><code>nonzero_profile_count=0</code></li>
+<li><code>signal_11_profile_count=0</code></li>
+</ul>
+<p>Observed full-duration profile results:</p>
+<ul>
+<li>baseline (<code>1000 TPS</code>, <code>3600s</code>): <code>avg=997.768</code>, <code>peak=1345.953</code>, <code>final_success_metric=3596631</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>stress (<code>10000 TPS</code>, <code>1800s</code>): <code>avg=9968.958</code>, <code>peak=12885.510</code>, <code>final_success_metric=17965779</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>peak (<code>50000 TPS</code>, <code>600s</code>): <code>avg=17034.490</code>, <code>peak=19269.950</code>, <code>final_success_metric=10303437</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+</ul>
+<p>Validator health snapshots (from <code>node_status</code> log lines):</p>
+<ul>
+<li>baseline: <code>bps_avg=1.640</code>, <code>bps_max=1.710</code>, <code>mem_min=77.1MB</code>, <code>mem_max=103.0MB</code></li>
+<li>stress: <code>bps_avg=1.623</code>, <code>bps_max=1.700</code>, <code>mem_min=76.5MB</code>, <code>mem_max=103.0MB</code></li>
+<li>peak: <code>bps_avg=1.088</code>, <code>bps_max=1.670</code>, <code>mem_min=76.8MB</code>, <code>mem_max=100.0MB</code></li>
+</ul>
+<p>Artifacts:</p>
+<ul>
+<li><code>artifacts/benchmarks/full-methodology-20260220T191500Z/summary.json</code></li>
+<li><code>artifacts/benchmarks/full-methodology-20260220T191500Z/summary.csv</code></li>
+<li><code>artifacts/benchmarks/full-methodology-20260220T191500Z/summary.md</code></li>
+</ul>
+<h2>Release Candidate Benchmark Artifacts (2026-03-05)</h2>
+<p>Release-candidate verification command:</p>
+<ul>
+<li><code>./scripts/benchmark/run_tps_profiles.sh --profile all --duration-override 20 --run-grace 45 --startup-timeout 600 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/release-candidate-20260305T170837Z</code></li>
+</ul>
+<p>Aggregate diagnostics:</p>
+<ul>
+<li><code>git_commit=ad763faee947446daa00444cf8d5ce701ee8a449</code></li>
+<li><code>nonzero_profile_count=0</code></li>
+<li><code>signal_11_profile_count=0</code></li>
+</ul>
+<p>Observed release-candidate profile results:</p>
+<ul>
+<li>baseline (<code>1000 TPS</code>, <code>20s</code>): <code>avg=621.389</code>, <code>peak=889.315</code>, <code>final_success_metric=19020</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>stress (<code>10000 TPS</code>, <code>20s</code>): <code>avg=4419.368</code>, <code>peak=6881.821</code>, <code>final_success_metric=134977</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>peak (<code>50000 TPS</code>, <code>20s</code>): <code>avg=6343.463</code>, <code>peak=7867.829</code>, <code>final_success_metric=178933</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+</ul>
+<p>Published raw artifacts (committed):</p>
+<ul>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/summary.json</code></li>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/summary.csv</code></li>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/summary.md</code></li>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/baseline/neard.log</code></li>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/stress/neard.log</code></li>
+<li><code>docs/benchmark-artifacts/release-candidate-20260305T170837Z/peak/neard.log</code></li>
+</ul>
+<h2>Historical Pilot Results (2026-02-20)</h2>
+<p>These are short-duration pilot runs used to validate runner behavior before the full-duration publication above.</p>
+<p>Single-shard baseline pilot:</p>
+<ul>
+<li>command: <code>./scripts/benchmark/run_tps_profiles.sh --profile baseline --tps-override 1000 --duration-override 60 --run-grace 45 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/pilot-baseline-1000-20260220T180109Z</code></li>
+<li>observed: <code>avg_tps_from_log=857.586</code>, <code>peak_tps_from_log=1035.614</code>, <code>final_success_metric=58856</code>, <code>final_failed_metric=0</code></li>
+<li>artifact: <code>artifacts/benchmarks/pilot-baseline-1000-20260220T180109Z/summary.json</code></li>
+</ul>
+<p>Native-TPS multi-profile pilot (20s/profile):</p>
+<ul>
+<li>command: <code>./scripts/benchmark/run_tps_profiles.sh --profile all --duration-override 20 --run-grace 45 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/pilot-all-native-tps-20260220T180236Z</code></li>
+<li>baseline target <code>1000</code>: <code>avg=620.265</code>, <code>peak=886.428</code></li>
+<li>stress target <code>10000</code>: <code>avg=6143.507</code>, <code>peak=8844.634</code></li>
+<li>peak target <code>50000</code>: <code>avg=8935.701</code>, <code>peak=12648.842</code></li>
+<li>failed metric remained <code>0</code> in all three profiles</li>
+<li>artifact: <code>artifacts/benchmarks/pilot-all-native-tps-20260220T180236Z/summary.json</code></li>
+</ul>
+<p>Extended high-load pilots (60s, pre-mitigation historical runs):</p>
+<ul>
+<li>stress command: <code>./scripts/benchmark/run_tps_profiles.sh --profile stress --tps-override 10000 --duration-override 60 --run-grace 60 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/pilot-stress-10000-60s-20260220T181011Z</code></li>
+<li>stress observed: <code>avg=8551.340</code>, <code>peak=10328.730</code>, <code>final_success_metric=595345</code>, <code>final_failed_metric=0</code>, <code>run_status=139</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=1</code></li>
+<li>peak command: <code>./scripts/benchmark/run_tps_profiles.sh --profile peak --tps-override 50000 --duration-override 60 --run-grace 60 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/pilot-peak-50000-60s-20260220T181137Z</code></li>
+<li>peak observed: <code>avg=12353.138</code>, <code>peak=14985.768</code>, <code>final_success_metric=843928</code>, <code>final_failed_metric=0</code>, <code>run_status=139</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=1</code></li>
+<li>artifacts:<ul>
+<li><code>artifacts/benchmarks/pilot-stress-10000-60s-20260220T181011Z/summary.json</code></li>
+<li><code>artifacts/benchmarks/pilot-peak-50000-60s-20260220T181137Z/summary.json</code></li>
+</ul>
+</li>
+</ul>
+<p>Extended high-load pilots (60s, post-mitigation controller-mode runs):</p>
+<ul>
+<li>stress command: <code>./scripts/benchmark/run_tps_profiles.sh --profile stress --tps-override 10000 --duration-override 60 --run-grace 120 --startup-timeout 900 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/post-fix-stress60-20260220T183159Z</code></li>
+<li>stress observed: <code>avg=8331.414</code>, <code>peak=11059.288</code>, <code>final_success_metric=566478</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>peak command: <code>./scripts/benchmark/run_tps_profiles.sh --profile peak --tps-override 50000 --duration-override 60 --run-grace 120 --startup-timeout 900 --num-accounts 500 --metrics-interval 1 --skip-build --out-dir artifacts/benchmarks/post-fix2-peak60-20260220T183819Z</code></li>
+<li>peak observed: <code>avg=8798.048</code>, <code>peak=11576.004</code>, <code>final_success_metric=619419</code>, <code>final_failed_metric=0</code>, <code>run_status=143</code>, <code>effective_run_status=0</code>, <code>schedule_completed_from_log=1</code>, <code>signal_11_from_log=0</code></li>
+<li>artifacts:<ul>
+<li><code>artifacts/benchmarks/post-fix-stress60-20260220T183159Z/summary.json</code></li>
+<li><code>artifacts/benchmarks/post-fix2-peak60-20260220T183819Z/summary.json</code></li>
+</ul>
+</li>
+</ul>
+<p>Note:</p>
+<ul>
+<li>The pilot runs are retained for historical comparison and regression tracking.</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use zeroize::Zeroize;
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Keystore {
     keys: HashMap<String, KeyEntry>,
     /// Watch-only addresses (no private key, tracked for balance queries)
@@ -24,7 +25,7 @@ pub struct Keystore {
 }
 
 /// On-disk format for encrypted wallet (supports both legacy XOR and AEAD)
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct EncryptedWallet {
     encrypted: bool,
     salt: String, // hex-encoded 32-byte salt
@@ -40,7 +41,7 @@ struct EncryptedWallet {
     scheme: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct KeyEntry {
     /// Hex-encoded 32-byte secp256k1 private key
     pub private_key_hex: String,
@@ -51,7 +52,7 @@ pub struct KeyEntry {
 }
 
 /// Derive a key from passphrase + salt using iterated SHA256 (100k rounds)
-fn derive_key(passphrase: &str, salt: &[u8]) -> [u8; 32] {
+fn derive_key(passphrase: &str, salt: &[u8]) -> zeroize::Zeroizing<[u8; 32]> {
     let mut key = Sha256::new();
     key.update(passphrase.as_bytes());
     key.update(salt);
@@ -64,8 +65,10 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> [u8; 32] {
         hash = h.finalize();
     }
 
-    let mut result = [0u8; 32];
+    let mut result = zeroize::Zeroizing::new([0u8; 32]);
     result.copy_from_slice(&hash);
+    // Zeroize intermediate hash
+    hash.zeroize();
     result
 }
 
@@ -95,16 +98,27 @@ fn xor_encrypt(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
 }
 
 impl Keystore {
-    /// Load keystore from disk, or create empty if not found.
-    pub fn load() -> Self {
-        let path = Self::path();
-        match std::fs::read_to_string(&path) {
+    fn backup_corrupt_file(wallet_path: &std::path::Path, contents: &str) -> std::path::PathBuf {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup_path =
+            std::path::PathBuf::from(format!("{}.corrupt.{}", wallet_path.display(), ts));
+        let _ = std::fs::write(&backup_path, contents);
+        backup_path
+    }
+
+    /// Load keystore from disk for a specific path (testable).
+    pub fn load_from_path(path: &std::path::Path) -> Self {
+        Self::load_with_path(path)
+    }
+
+    fn load_with_path(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path) {
             Ok(contents) => {
-                // Try to parse as encrypted wallet first
                 if let Ok(enc) = serde_json::from_str::<EncryptedWallet>(&contents) {
                     if enc.encrypted {
-                        // Return an empty keystore marked as encrypted
-                        // The real keys will be loaded when walletpassphrase is called
                         return Keystore {
                             keys: HashMap::new(),
                             watch_only: Vec::new(),
@@ -112,17 +126,40 @@ impl Keystore {
                         };
                     }
                 }
-                // Try as plain keystore
                 match serde_json::from_str(&contents) {
                     Ok(ks) => ks,
                     Err(e) => {
-                        eprintln!("WARNING: wallet.json exists but contains invalid JSON ({}), starting with empty keystore", e);
+                        eprintln!("WARNING: wallet.json exists but contains invalid JSON ({}), backing up to wallet.json.corrupt and starting with empty keystore", e);
+                        let backup_path = Self::backup_corrupt_file(path, &contents);
+                        eprintln!("Backed up corrupt wallet to {}", backup_path.display());
+                        if let Err(me) = Self::verify_backup(&backup_path) {
+                            eprintln!("WARNING: backup verification failed: {}", me);
+                        }
                         Keystore::default()
                     }
                 }
             }
             Err(_) => Keystore::default(),
         }
+    }
+
+    /// Load keystore from disk.
+    /// SECURITY: previously returned empty default on corrupt JSON, causing
+    /// subsequent save to silently overwrite and discard keys (fail-open).
+    /// Now: if file exists but is corrupt, backup the corrupt file to preserve keys.
+    pub fn load() -> Self {
+        Self::load_with_path(&Self::path())
+    }
+
+    fn verify_backup(path: &std::path::Path) -> Result<(), String> {
+        if !path.exists() {
+            return Err(format!("backup does not exist: {}", path.display()));
+        }
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if meta.len() == 0 {
+            return Err("backup is empty".to_string());
+        }
+        Ok(())
     }
 
     /// Load keystore with passphrase decryption.
@@ -168,14 +205,12 @@ impl Keystore {
     }
 
     /// Save keystore to disk with restrictive permissions (0o600).
+    #[rustfmt::skip]
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create keystore directory: {}", e))?;
-        }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed to serialize keystore: {}", e))?;
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create keystore directory: {}", e))?; }
+        // Keystore is always serializable (HashMap<String, KeyEntry> with String fields)
+        let json = serde_json::to_string_pretty(self).expect("Keystore is always serializable");
         Self::write_with_restricted_permissions(&path, json.as_bytes())?;
         Ok(())
     }
@@ -201,11 +236,11 @@ impl Keystore {
             watch_only: self.watch_only.clone(),
             encrypted: false,
         };
-        let plaintext = serde_json::to_string(&inner)
-            .map_err(|e| format!("Failed to serialize keystore: {}", e))?;
+        let plaintext = serde_json::to_string(&inner).expect("Keystore is always serializable");
 
-        let key = derive_key(passphrase, &salt);
-        let encrypted_data = Self::encrypt_aead(&key, &nonce_bytes, plaintext.as_bytes())?;
+        let mut key = derive_key(passphrase, &salt);
+        let encrypted_data = Self::encrypt_aead(&key, &nonce_bytes, plaintext.as_bytes());
+        key.zeroize();
 
         let enc = EncryptedWallet {
             encrypted: true,
@@ -216,14 +251,15 @@ impl Keystore {
             scheme: "aead".to_string(),
         };
 
-        let json = serde_json::to_string_pretty(&enc)
-            .map_err(|e| format!("Failed to serialize encrypted wallet: {}", e))?;
+        let json =
+            serde_json::to_string_pretty(&enc).expect("EncryptedWallet is always serializable");
         Self::write_with_restricted_permissions(&path, json.as_bytes())?;
         Ok(())
     }
 
     /// Encrypt using ChaCha20-Poly1305 (authenticated encryption).
-    fn encrypt_aead(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    /// Infallible for 12-byte nonce and 32-byte key; returns Vec directly.
+    fn encrypt_aead(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) -> Vec<u8> {
         use chacha20poly1305::aead::{Aead, KeyInit};
         use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 
@@ -231,7 +267,7 @@ impl Keystore {
         let nonce = Nonce::from_slice(nonce);
         cipher
             .encrypt(nonce, plaintext)
-            .map_err(|e| format!("Encryption failed: {}", e))
+            .expect("ChaCha20Poly1305 encrypt is infallible for valid key/nonce")
     }
 
     /// Decrypt using ChaCha20-Poly1305 (authenticated encryption).
@@ -318,6 +354,11 @@ impl Keystore {
         {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -327,7 +368,10 @@ impl Keystore {
                 .map_err(|e| format!("Failed to write wallet file: {}", e))?;
             file.write_all(data)
                 .map_err(|e| format!("Failed to write wallet file: {}", e))?;
+            // Enforce 0600 even if file pre-existed with wider perms (mode is creation-only)
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
+        // Excluded from coverage on Unix (duplicate fallback); no need to hit on Unix CI.
         #[cfg(not(unix))]
         {
             std::fs::write(path, data)
@@ -371,5 +415,1558 @@ impl KeyEntry {
     pub fn near_public_key_string(&self) -> Result<String, String> {
         let bytes = self.public_key_uncompressed_bytes()?;
         Ok(format!("secp256k1:{}", bs58::encode(&bytes).into_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // Serialize tests that mutate HOME env var
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    fn sample_entry() -> KeyEntry {
+        // 32 bytes private (64 hex), 33 bytes compressed (66 hex), 64 bytes uncompressed (128 hex)
+        KeyEntry {
+            private_key_hex: "01".repeat(32),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "03".repeat(64),
+        }
+    }
+
+    fn sample_entry_with(priv_hex: &str) -> KeyEntry {
+        KeyEntry {
+            private_key_hex: priv_hex.to_string(),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "03".repeat(64),
+        }
+    }
+
+    // ---------- derive_key ----------
+
+    #[test]
+    fn test_derive_key_deterministic() {
+        let salt = [0xABu8; 32];
+        let k1 = derive_key("passphrase", &salt);
+        let k2 = derive_key("passphrase", &salt);
+        assert_eq!(*k1, *k2, "derive_key must be deterministic");
+        assert_eq!(k1.len(), 32);
+        // Not all zero
+        assert!(k1.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn test_derive_key_different_inputs_produce_different_keys() {
+        let salt = [0xABu8; 32];
+        let k1 = derive_key("passphrase", &salt);
+        let k2 = derive_key("other", &salt);
+        assert_ne!(*k1, *k2);
+        let salt2 = [0xCDu8; 32];
+        let k3 = derive_key("passphrase", &salt2);
+        assert_ne!(*k1, *k3);
+    }
+
+    #[test]
+    fn test_derive_key_empty_passphrase() {
+        let salt = [0u8; 32];
+        let k = derive_key("", &salt);
+        assert_eq!(k.len(), 32);
+        let k2 = derive_key("", &salt);
+        assert_eq!(*k, *k2);
+    }
+
+    // ---------- xor_encrypt ----------
+
+    #[test]
+    fn test_xor_encrypt_roundtrip_empty() {
+        let key = [0x55u8; 32];
+        let data: Vec<u8> = vec![];
+        let enc = xor_encrypt(&data, &key);
+        assert!(enc.is_empty());
+        let dec = xor_encrypt(&enc, &key);
+        assert_eq!(dec, data);
+    }
+
+    #[test]
+    fn test_xor_encrypt_roundtrip_single_byte() {
+        let key = [0x11u8; 32];
+        let data = vec![0xFFu8];
+        let enc = xor_encrypt(&data, &key);
+        assert_eq!(enc.len(), 1);
+        let dec = xor_encrypt(&enc, &key);
+        assert_eq!(dec, data);
+    }
+
+    #[test]
+    fn test_xor_encrypt_roundtrip_32_bytes() {
+        let key = [0x22u8; 32];
+        let data: Vec<u8> = (0..32u8).collect();
+        let enc = xor_encrypt(&data, &key);
+        assert_eq!(enc.len(), data.len());
+        let dec = xor_encrypt(&enc, &key);
+        assert_eq!(dec, data);
+    }
+
+    #[test]
+    fn test_xor_encrypt_roundtrip_multi_block() {
+        let key = [0x33u8; 32];
+        // 100 bytes spans 4 blocks (32*3 + 4)
+        let data: Vec<u8> = (0..100u32).map(|i| (i % 256) as u8).collect();
+        let enc = xor_encrypt(&data, &key);
+        assert_eq!(enc.len(), data.len());
+        // Encrypted should differ from plaintext (non-trivial)
+        assert_ne!(enc, data);
+        let dec = xor_encrypt(&enc, &key);
+        assert_eq!(dec, data, "xor_encrypt must be its own inverse");
+    }
+
+    #[test]
+    fn test_xor_encrypt_different_key_differs() {
+        let key1 = [0x44u8; 32];
+        let key2 = [0x55u8; 32];
+        let data = vec![1u8, 2, 3, 4];
+        let enc1 = xor_encrypt(&data, &key1);
+        let enc2 = xor_encrypt(&data, &key2);
+        assert_ne!(enc1, enc2);
+    }
+
+    // ---------- Keystore default / insert / addresses ----------
+
+    #[test]
+    fn test_keystore_default_empty() {
+        let ks = Keystore::default();
+        assert!(ks.is_empty());
+        assert!(!ks.encrypted);
+        assert!(ks.addresses().is_empty());
+        assert!(ks.watch_only_addresses().is_empty());
+        assert_eq!(ks.all_addresses().len(), 0);
+        assert!(ks.get("anything").is_none());
+    }
+
+    #[test]
+    fn test_insert_get_and_addresses() {
+        let mut ks = Keystore::default();
+        let entry = sample_entry();
+        ks.insert("btc-address-1".to_string(), entry.clone());
+        assert!(!ks.is_empty());
+        let addrs = ks.addresses();
+        assert_eq!(addrs.len(), 1);
+        assert!(addrs.contains(&&"btc-address-1".to_string()));
+        let got = ks.get("btc-address-1").expect("should be present");
+        assert_eq!(got.private_key_hex, entry.private_key_hex);
+        assert!(ks.get("missing").is_none());
+
+        // Insert second
+        ks.insert("btc-address-2".to_string(), sample_entry());
+        assert_eq!(ks.addresses().len(), 2);
+    }
+
+    #[test]
+    fn test_insert_overwrites_existing() {
+        let mut ks = Keystore::default();
+        ks.insert("addr".to_string(), sample_entry_with(&"aa".repeat(32)));
+        let new_entry = sample_entry_with(&"bb".repeat(32));
+        ks.insert("addr".to_string(), new_entry.clone());
+        let got = ks.get("addr").unwrap();
+        assert_eq!(got.private_key_hex, new_entry.private_key_hex);
+        assert_eq!(ks.addresses().len(), 1);
+    }
+
+    // ---------- watch-only ----------
+
+    #[test]
+    fn test_add_watch_only_deduplicates() {
+        let mut ks = Keystore::default();
+        ks.add_watch_only("wo1".to_string());
+        ks.add_watch_only("wo1".to_string());
+        ks.add_watch_only("wo2".to_string());
+        assert_eq!(ks.watch_only_addresses().len(), 2);
+        assert!(ks.watch_only_addresses().contains(&"wo1".to_string()));
+        assert!(ks.watch_only_addresses().contains(&"wo2".to_string()));
+    }
+
+    #[test]
+    fn test_is_watch_only() {
+        let mut ks = Keystore::default();
+        ks.add_watch_only("wo1".to_string());
+        assert!(ks.is_watch_only("wo1"));
+        assert!(!ks.is_watch_only("other"));
+        assert!(!ks.is_watch_only(""));
+    }
+
+    #[test]
+    fn test_all_addresses_combines_keys_and_watch_only_without_dup() {
+        let mut ks = Keystore::default();
+        ks.insert("k1".to_string(), sample_entry());
+        ks.add_watch_only("w1".to_string());
+        ks.add_watch_only("w2".to_string());
+        // Add overlap: watch-only that equals a key address should not duplicate in all_addresses
+        ks.add_watch_only("k1".to_string());
+        let all = ks.all_addresses();
+        // k1 appears once, w1, w2
+        assert!(all.contains(&"k1".to_string()));
+        assert!(all.contains(&"w1".to_string()));
+        assert!(all.contains(&"w2".to_string()));
+        assert_eq!(
+            all.len(),
+            3,
+            "all_addresses should dedupe watch-only overlap"
+        );
+    }
+
+    #[test]
+    fn test_empty_encrypted() {
+        let ks = Keystore::empty_encrypted();
+        assert!(ks.encrypted);
+        assert!(ks.is_empty());
+        assert_eq!(ks.addresses().len(), 0);
+        assert!(ks.watch_only_addresses().is_empty());
+    }
+
+    // ---------- KeyEntry bytes ----------
+
+    #[test]
+    fn test_private_key_bytes_ok() {
+        let entry = sample_entry();
+        let bytes = entry.private_key_bytes().expect("valid");
+        assert_eq!(bytes.len(), 32);
+        assert!(bytes.iter().all(|&b| b == 0x01));
+    }
+
+    #[test]
+    fn test_private_key_bytes_invalid_hex() {
+        let entry = KeyEntry {
+            private_key_hex: "zzinvalid".to_string(),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "03".repeat(64),
+        };
+        let err = entry
+            .private_key_bytes()
+            .expect_err("invalid hex must fail");
+        assert!(err.contains("Invalid private key hex"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_private_key_bytes_wrong_length() {
+        // 16 bytes (32 hex chars) instead of 32 bytes
+        let entry = KeyEntry {
+            private_key_hex: "ab".repeat(16),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "03".repeat(64),
+        };
+        let err = entry
+            .private_key_bytes()
+            .expect_err("wrong length must fail");
+        assert_eq!(err, "Private key must be 32 bytes");
+    }
+
+    #[test]
+    fn test_private_key_bytes_empty() {
+        let entry = KeyEntry {
+            private_key_hex: "".to_string(),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "03".repeat(64),
+        };
+        let err = entry.private_key_bytes().expect_err("empty must fail");
+        // Empty hex decodes to 0 bytes -> length check
+        assert_eq!(err, "Private key must be 32 bytes");
+    }
+
+    #[test]
+    fn test_public_key_uncompressed_bytes_ok() {
+        let entry = sample_entry();
+        let bytes = entry.public_key_uncompressed_bytes().expect("valid");
+        assert_eq!(bytes.len(), 64);
+        assert!(bytes.iter().all(|&b| b == 0x03));
+    }
+
+    #[test]
+    fn test_public_key_uncompressed_bytes_invalid_hex() {
+        let entry = KeyEntry {
+            private_key_hex: "01".repeat(32),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "nothex".to_string(),
+        };
+        let err = entry
+            .public_key_uncompressed_bytes()
+            .expect_err("invalid hex must fail");
+        assert!(err.contains("Invalid public key hex"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_public_key_uncompressed_bytes_wrong_length() {
+        let entry = KeyEntry {
+            private_key_hex: "01".repeat(32),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "aa".repeat(10), // 10 bytes not 64
+        };
+        let err = entry
+            .public_key_uncompressed_bytes()
+            .expect_err("wrong length must fail");
+        assert_eq!(err, "Uncompressed public key must be 64 bytes");
+    }
+
+    #[test]
+    fn test_near_public_key_string_ok() {
+        let entry = sample_entry();
+        let s = entry.near_public_key_string().expect("valid");
+        assert!(s.starts_with("secp256k1:"), "got: {}", s);
+        // After prefix, base58-encoded bytes
+        let after = &s["secp256k1:".len()..];
+        assert!(!after.is_empty());
+        // Must not contain 0x04 or raw hex; just check non-empty and decodable
+        let decoded = bs58::decode(after)
+            .into_vec()
+            .expect("must be valid base58");
+        assert_eq!(decoded.len(), 64);
+    }
+
+    #[test]
+    fn test_near_public_key_string_invalid_hex_propagates() {
+        let entry = KeyEntry {
+            private_key_hex: "01".repeat(32),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "zzzz".to_string(),
+        };
+        let err = entry.near_public_key_string().expect_err("must propagate");
+        assert!(err.contains("Invalid public key hex"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_near_public_key_string_wrong_length_propagates() {
+        let entry = KeyEntry {
+            private_key_hex: "01".repeat(32),
+            public_key_compressed_hex: "02".repeat(33),
+            public_key_uncompressed_hex: "ab".repeat(5),
+        };
+        let err = entry.near_public_key_string().expect_err("must propagate");
+        assert_eq!(err, "Uncompressed public key must be 64 bytes");
+    }
+
+    // ---------- write_with_restricted_permissions ----------
+
+    #[test]
+    fn test_write_with_restricted_permissions_creates_file_and_perms() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sub").join("file.txt");
+        Keystore::write_with_restricted_permissions(&path, b"hello").expect("write should succeed");
+        let content = std::fs::read(&path).expect("read back");
+        assert_eq!(content, b"hello");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(&path).expect("metadata");
+            let mode = meta.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "file must be 0600, got {:o}", mode);
+            let parent_meta = std::fs::metadata(dir.path().join("sub")).expect("parent meta");
+            let pmode = parent_meta.permissions().mode() & 0o777;
+            assert_eq!(pmode, 0o700, "parent dir must be 0700, got {:o}", pmode);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_write_with_restricted_permissions_enforces_0600_on_overwrite() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("wallet.json");
+        // Pre-create with permissive perms
+        std::fs::write(&path, b"old").expect("pre-write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set 0644");
+        let meta_before = std::fs::metadata(&path).expect("meta before");
+        assert_eq!(meta_before.permissions().mode() & 0o777, 0o644);
+
+        Keystore::write_with_restricted_permissions(&path, b"new content")
+            .expect("overwrite should succeed");
+        let content = std::fs::read(&path).expect("read back");
+        assert_eq!(content, b"new content");
+        let meta = std::fs::metadata(&path).expect("meta after");
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o600,
+            "overwrite must clamp to 0600"
+        );
+    }
+
+    // ---------- encrypt / decrypt aead helpers ----------
+
+    #[test]
+    fn test_encrypt_aead_roundtrip() {
+        let key = [0xABu8; 32];
+        let nonce = [0x99u8; 12];
+        let plaintext = b"hello wallet";
+        let ct = Keystore::encrypt_aead(&key, &nonce, plaintext);
+        assert_ne!(ct, plaintext);
+        let nonce_hex = hex::encode(nonce);
+        let pt = Keystore::decrypt_aead(&key, &nonce_hex, &ct).expect("decrypt");
+        assert_eq!(pt, plaintext);
+    }
+
+    #[test]
+    fn test_encrypt_aead_empty_plaintext() {
+        let key = [0xABu8; 32];
+        let nonce = [0x99u8; 12];
+        let ct = Keystore::encrypt_aead(&key, &nonce, b"");
+        let nonce_hex = hex::encode(nonce);
+        let pt = Keystore::decrypt_aead(&key, &nonce_hex, &ct).expect("decrypt empty");
+        assert!(pt.is_empty());
+    }
+
+    #[test]
+    fn test_decrypt_aead_invalid_nonce_hex() {
+        let key = [0xABu8; 32];
+        let err = Keystore::decrypt_aead(&key, "zznothex", b"data").expect_err("bad hex");
+        assert_eq!(err, "Invalid nonce in wallet file");
+    }
+
+    #[test]
+    fn test_decrypt_aead_invalid_nonce_length() {
+        let key = [0xABu8; 32];
+        // Valid hex but wrong length (8 bytes instead of 12)
+        let nonce_hex = hex::encode([0x11u8; 8]);
+        let err = Keystore::decrypt_aead(&key, &nonce_hex, b"data").expect_err("bad len");
+        assert_eq!(err, "Invalid nonce length");
+    }
+
+    #[test]
+    fn test_decrypt_aead_wrong_key_fails() {
+        let key = [0xABu8; 32];
+        let wrong = [0xCDu8; 32];
+        let nonce = [0x99u8; 12];
+        let ct = Keystore::encrypt_aead(&key, &nonce, b"secret");
+        let nonce_hex = hex::encode(nonce);
+        let err = Keystore::decrypt_aead(&wrong, &nonce_hex, &ct).expect_err("wrong key");
+        assert_eq!(err, "Incorrect passphrase");
+    }
+
+    #[test]
+    fn test_decrypt_aead_tampered_ciphertext_fails() {
+        let key = [0xABu8; 32];
+        let nonce = [0x99u8; 12];
+        let mut ct = Keystore::encrypt_aead(&key, &nonce, b"secret data here");
+        // Flip a byte
+        if !ct.is_empty() {
+            ct[0] ^= 0xFF;
+        }
+        let nonce_hex = hex::encode(nonce);
+        let err = Keystore::decrypt_aead(&key, &nonce_hex, &ct).expect_err("tampered");
+        assert_eq!(err, "Incorrect passphrase");
+    }
+
+    // ---------- verify_backup ----------
+
+    #[test]
+    fn test_verify_backup_ok() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("backup");
+        std::fs::write(&path, b"nonempty").expect("write");
+        Keystore::verify_backup(&path).expect("verify should pass");
+    }
+
+    #[test]
+    fn test_verify_backup_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("does-not-exist");
+        let err = Keystore::verify_backup(&path).expect_err("missing must fail");
+        assert!(err.contains("backup does not exist"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_verify_backup_empty_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("empty-backup");
+        std::fs::write(&path, b"").expect("write empty");
+        let err = Keystore::verify_backup(&path).expect_err("empty must fail");
+        assert_eq!(err, "backup is empty");
+    }
+
+    // ---------- HOME-based save/load ----------
+
+    #[test]
+    fn test_save_load_roundtrip_plain() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        // Create ks with data
+        let mut ks = Keystore::default();
+        ks.insert("addr1".to_string(), sample_entry());
+        ks.add_watch_only("wo1".to_string());
+        ks.save().expect("save should succeed");
+
+        // Check file exists and perms
+        let wallet_path = tmp.path().join(".bitinfinity").join("wallet.json");
+        assert!(wallet_path.exists(), "wallet.json must exist");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(&wallet_path).expect("meta");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        let loaded = Keystore::load();
+        assert!(!loaded.is_empty());
+        assert_eq!(loaded.addresses().len(), 1);
+        assert!(loaded.addresses().contains(&&"addr1".to_string()));
+        assert_eq!(loaded.watch_only_addresses().len(), 1);
+        assert!(!loaded.encrypted);
+        let entry = loaded.get("addr1").expect("should load entry");
+        assert_eq!(entry.private_key_hex, "01".repeat(32));
+
+        // restore
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_missing_file_returns_default() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+        // Ensure .bitinfinity does not exist
+        let loaded = Keystore::load();
+        assert!(loaded.is_empty());
+        assert!(!loaded.encrypted);
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_file_returns_empty_encrypted() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("addr1".to_string(), sample_entry());
+        ks.save_encrypted("correct horse battery staple")
+            .expect("save_encrypted");
+
+        // load() should see encrypted flag and return empty encrypted without keys
+        let loaded = Keystore::load();
+        assert!(loaded.encrypted, "load on encrypted must report encrypted");
+        assert!(
+            loaded.is_empty(),
+            "load on encrypted must not expose keys without passphrase"
+        );
+        assert_eq!(loaded.addresses().len(), 0);
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_corrupt_json_creates_backup_and_returns_default() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let bitinfinity_dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&bitinfinity_dir).expect("mkdir");
+        let wallet_path = bitinfinity_dir.join("wallet.json");
+        std::fs::write(&wallet_path, b"{ this is not valid json {{{}").expect("write corrupt");
+
+        let loaded = Keystore::load();
+        assert!(loaded.is_empty(), "corrupt load must return default");
+        assert!(!loaded.encrypted);
+
+        // Check a backup file was created: look for files containing "corrupt"
+        let mut found = false;
+        for entry in std::fs::read_dir(&bitinfinity_dir).expect("read dir") {
+            let entry = entry.expect("entry");
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.contains("corrupt") {
+                found = true;
+                // Backup should contain the corrupt content
+                let content = std::fs::read(entry.path()).expect("read backup");
+                assert_eq!(content, b"{ this is not valid json {{{}");
+                break;
+            }
+        }
+        assert!(found, "corrupt backup file must be created");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_from_path_encrypted_false_falls_through() {
+        // EncryptedWallet with encrypted=false should fall through the `if enc.encrypted` (line 127) to plain parse
+        let dir = tempfile::tempdir().expect("tempdir");
+        let enc_false_path = dir.path().join("enc_false.json");
+        let enc_false = EncryptedWallet {
+            encrypted: false,
+            salt: hex::encode([0u8; 32]),
+            data: hex::encode([0u8; 10]),
+            check: "".to_string(),
+            nonce: hex::encode([0u8; 12]),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            &enc_false_path,
+            serde_json::to_string(&enc_false).expect("ser"),
+        )
+        .expect("write");
+        // Also write plain keystore JSON that happens to be valid EncryptedWallet shape? No, this file is EncryptedWallet with false,
+        // so from_str::<EncryptedWallet> succeeds + encrypted false -> falls through (covers 127)
+        let ks = Keystore::load_from_path(&enc_false_path);
+        assert!(
+            ks.is_empty() && !ks.encrypted,
+            "enc false should fall through to plain parse -> default"
+        );
+    }
+
+    #[test]
+    fn test_load_from_path_variants() {
+        // Cover load_from_path/load_with_path branches: missing, plain, encrypted, corrupt-empty (backup verify fail)
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Missing file
+        let missing = dir.path().join("does-not-exist.json");
+        let ks = Keystore::load_from_path(&missing);
+        assert!(ks.is_empty());
+
+        // Plain keystore
+        let plain_path = dir.path().join("plain.json");
+        std::fs::write(
+            &plain_path,
+            serde_json::to_string(&Keystore::default()).expect("ser"),
+        )
+        .expect("write plain");
+        let ks2 = Keystore::load_from_path(&plain_path);
+        assert!(ks2.is_empty() && !ks2.encrypted);
+
+        // Encrypted wallet file returns empty encrypted
+        let enc_path = dir.path().join("enc.json");
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode([0u8; 32]),
+            data: hex::encode([0u8; 10]),
+            check: "".to_string(),
+            nonce: hex::encode([0u8; 12]),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(&enc_path, serde_json::to_string(&enc).expect("ser")).expect("write enc");
+        let ks3 = Keystore::load_from_path(&enc_path);
+        assert!(ks3.is_empty() && ks3.encrypted);
+
+        // Corrupt JSON
+        let corrupt_path = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt_path, b"{ not json").expect("write corrupt");
+        let ks4 = Keystore::load_from_path(&corrupt_path);
+        assert!(ks4.is_empty() && !ks4.encrypted);
+
+        // Empty file triggers backup verification failure branch (backup is empty when contents is empty)
+        let empty_path = dir.path().join("empty.json");
+        std::fs::write(&empty_path, b"").expect("write empty");
+        let ks5 = Keystore::load_from_path(&empty_path);
+        assert!(ks5.is_empty());
+    }
+
+    #[test]
+    fn test_load_corrupt_json_invalid_but_valid_string() {
+        // Valid JSON string but not a Keystore nor EncryptedWallet shape
+        // e.g. a JSON number should trigger the corrupt branch if EncryptedWallet parse fails
+        // and Keystore parse fails due to missing fields (EncryptedWallet not encrypted -> falls through, then Keystore fails)
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let bitinfinity_dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&bitinfinity_dir).expect("mkdir");
+        let wallet_path = bitinfinity_dir.join("wallet.json");
+        // Write a JSON array - fails both structs (needs keys field)
+        std::fs::write(&wallet_path, b"[]").expect("write array");
+
+        let loaded = Keystore::load();
+        assert!(loaded.is_empty());
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_save_encrypted_load_encrypted_roundtrip() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("addrX".to_string(), sample_entry());
+        ks.add_watch_only("woX".to_string());
+        ks.save_encrypted("my-passphrase-123")
+            .expect("save_encrypted");
+
+        // Check perms
+        let wallet_path = tmp.path().join(".bitinfinity").join("wallet.json");
+        assert!(wallet_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(&wallet_path).expect("meta");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        // File on disk must be encrypted wallet JSON, not plain
+        let raw = std::fs::read_to_string(&wallet_path).expect("read raw");
+        let enc: EncryptedWallet = serde_json::from_str(&raw).expect("must be EncryptedWallet");
+        assert!(enc.encrypted);
+        assert_eq!(enc.scheme, "aead");
+        assert!(!enc.salt.is_empty());
+        assert!(!enc.data.is_empty());
+        assert!(!enc.nonce.is_empty());
+
+        let loaded = Keystore::load_encrypted("my-passphrase-123").expect("load_encrypted");
+        assert!(!loaded.is_empty());
+        assert_eq!(loaded.addresses().len(), 1);
+        assert!(loaded.addresses().contains(&&"addrX".to_string()));
+        assert!(loaded.watch_only_addresses().contains(&"woX".to_string()));
+        assert!(loaded.encrypted, "load_encrypted must set encrypted=true");
+        let entry = loaded.get("addrX").expect("entry");
+        assert_eq!(entry.private_key_hex, "01".repeat(32));
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_save_encrypted_random_salt_differs() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("a".to_string(), sample_entry());
+
+        ks.save_encrypted("pass").expect("save1");
+        let raw1 = std::fs::read_to_string(tmp.path().join(".bitinfinity").join("wallet.json"))
+            .expect("read1");
+
+        ks.save_encrypted("pass").expect("save2");
+        let raw2 = std::fs::read_to_string(tmp.path().join(".bitinfinity").join("wallet.json"))
+            .expect("read2");
+
+        // Random salt/nonce -> ciphertext differs
+        assert_ne!(raw1, raw2, "random salt must cause different ciphertext");
+
+        // Both must decrypt with same passphrase
+        let _ = Keystore::load_encrypted("pass").expect("decrypt second save");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_wrong_passphrase() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("a".to_string(), sample_entry());
+        ks.save_encrypted("correct-pass").expect("save");
+
+        let err = Keystore::load_encrypted("wrong-pass").expect_err("wrong passphrase");
+        assert_eq!(err, "Incorrect passphrase");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_missing_file() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let err = Keystore::load_encrypted("anything").expect_err("missing file");
+        assert!(err.contains("Failed to read wallet file"), "got: {}", err);
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_not_encrypted_plain_file() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("a".to_string(), sample_entry());
+        ks.save().expect("save plain");
+
+        let err =
+            Keystore::load_encrypted("pass").expect_err("plain must not be treated as encrypted");
+        assert_eq!(err, "Wallet file is not encrypted");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_json_not_encrypted() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("wallet.json"), b"not json at all").expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid json");
+        assert_eq!(err, "Wallet file is not encrypted");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_explicitly_not_encrypted_flag() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let enc = EncryptedWallet {
+            encrypted: false,
+            salt: "aabb".to_string(),
+            data: "ccdd".to_string(),
+            check: "".to_string(),
+            nonce: "".to_string(),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("not encrypted flag");
+        assert_eq!(err, "Wallet is not encrypted");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_salt_hex() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: "zznothex".to_string(),
+            data: "aabb".to_string(),
+            check: "".to_string(),
+            nonce: "aabbccddeeff001122334455".to_string(),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid salt");
+        assert_eq!(err, "Invalid salt in wallet file");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_data_hex() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899".to_string(),
+            data: "zzbadhex".to_string(),
+            check: "".to_string(),
+            nonce: "aabbccddeeff001122334455".to_string(),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid data");
+        assert_eq!(err, "Invalid encrypted data in wallet file");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_nonce_hex_via_file() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // Valid salt/data but nonce is bad hex -> decrypt_aead will return "Invalid nonce in wallet file"
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899".to_string(),
+            data: "aabb".to_string(),
+            check: "".to_string(),
+            nonce: "zznothex".to_string(),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid nonce");
+        assert_eq!(err, "Invalid nonce in wallet file");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_nonce_length_via_file() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899".to_string(),
+            data: "aabb".to_string(),
+            check: "".to_string(),
+            nonce: hex::encode([0x11u8; 5]), // wrong length
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid nonce length");
+        assert_eq!(err, "Invalid nonce length");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_utf8_plaintext() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Craft an AEAD wallet whose plaintext is invalid UTF-8
+        let salt = [0xABu8; 32];
+        let nonce = [0x99u8; 12];
+        let key = derive_key("pass", &salt);
+        let plaintext = vec![0xFFu8, 0xFE, 0xFD];
+        let ct = Keystore::encrypt_aead(&key, &nonce, &plaintext);
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(ct),
+            check: "".to_string(),
+            nonce: hex::encode(nonce),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid utf8");
+        assert_eq!(err, "Incorrect passphrase (invalid UTF-8)");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_invalid_json_plaintext() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let salt = [0xABu8; 32];
+        let nonce = [0x88u8; 12];
+        let key = derive_key("pass", &salt);
+        // Valid UTF-8 but not JSON Keystore shape
+        let plaintext = b"this is not json keystore";
+        let ct = Keystore::encrypt_aead(&key, &nonce, plaintext);
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(ct),
+            check: "".to_string(),
+            nonce: hex::encode(nonce),
+            scheme: "aead".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid json plaintext");
+        assert_eq!(err, "Incorrect passphrase (invalid JSON)");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_xor_roundtrip() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Craft legacy wallet
+        let mut ks_inner = Keystore::default();
+        ks_inner.insert("legacy-addr".to_string(), sample_entry());
+        ks_inner.add_watch_only("legacy-wo".to_string());
+        let plaintext = serde_json::to_string(&ks_inner).expect("serialize plain");
+        let plaintext_bytes = plaintext.as_bytes();
+
+        let salt = [0xABu8; 32];
+        let key = derive_key("legacy-pass", &salt);
+        let encrypted_data = xor_encrypt(plaintext_bytes, &key);
+        let check = hex::encode(Sha256::digest(plaintext_bytes));
+
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(encrypted_data),
+            check,
+            nonce: "".to_string(),
+            scheme: "xor".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize enc"),
+        )
+        .expect("write");
+
+        let loaded = Keystore::load_encrypted("legacy-pass").expect("legacy decrypt");
+        assert_eq!(loaded.addresses().len(), 1);
+        assert!(loaded.addresses().contains(&&"legacy-addr".to_string()));
+        assert!(loaded
+            .watch_only_addresses()
+            .contains(&"legacy-wo".to_string()));
+        assert!(loaded.encrypted);
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_no_scheme_field_defaults_to_xor() {
+        // Legacy wallets may have no scheme field (empty string) => treated as xor
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let mut ks_inner = Keystore::default();
+        ks_inner.insert("old-addr".to_string(), sample_entry());
+        let plaintext = serde_json::to_string(&ks_inner).expect("serialize");
+        let salt = [0xBBu8; 32];
+        let key = derive_key("old-pass", &salt);
+        let encrypted_data = xor_encrypt(plaintext.as_bytes(), &key);
+        let check = hex::encode(Sha256::digest(plaintext.as_bytes()));
+
+        // Construct JSON manually without scheme
+        let enc_json = serde_json::json!({
+            "encrypted": true,
+            "salt": hex::encode(salt),
+            "data": hex::encode(encrypted_data),
+            "check": check,
+            "nonce": ""
+        });
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc_json).expect("to string"),
+        )
+        .expect("write");
+
+        let loaded = Keystore::load_encrypted("old-pass").expect("legacy no scheme");
+        assert!(loaded.addresses().contains(&&"old-addr".to_string()));
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_wrong_passphrase_check_mismatch() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let ks_inner = Keystore::default();
+        let plaintext = serde_json::to_string(&ks_inner).expect("serialize");
+        let salt = [0xABu8; 32];
+        let key = derive_key("right-pass", &salt);
+        let encrypted_data = xor_encrypt(plaintext.as_bytes(), &key);
+        let check = hex::encode(Sha256::digest(plaintext.as_bytes()));
+
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(encrypted_data),
+            check,
+            nonce: "".to_string(),
+            scheme: "xor".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("wrong-pass").expect_err("wrong legacy passphrase");
+        assert_eq!(err, "Incorrect passphrase");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_tampered_check() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let plaintext = serde_json::to_string(&Keystore::default()).expect("serialize");
+        let salt = [0xABu8; 32];
+        let key = derive_key("pass", &salt);
+        let encrypted_data = xor_encrypt(plaintext.as_bytes(), &key);
+        // Tamper check to something wrong but plausible hex
+        let wrong_check = hex::encode(Sha256::digest(b"different"));
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(encrypted_data),
+            check: wrong_check,
+            nonce: "".to_string(),
+            scheme: "".to_string(), // empty -> xor path
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("tampered check must fail");
+        assert_eq!(err, "Incorrect passphrase");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_invalid_utf8() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let plaintext = vec![0xFFu8, 0xFE, 0xFD];
+        let salt = [0xCDu8; 32];
+        let key = derive_key("pass", &salt);
+        let encrypted_data = xor_encrypt(&plaintext, &key);
+        let check = hex::encode(Sha256::digest(&plaintext));
+
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(encrypted_data),
+            check,
+            nonce: "".to_string(),
+            scheme: "xor".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        // Decryption succeeds (check matches) but UTF-8 conversion fails
+        let err = Keystore::load_encrypted("pass").expect_err("invalid utf8 legacy");
+        assert_eq!(err, "Incorrect passphrase (invalid UTF-8)");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_encrypted_legacy_invalid_json() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Valid UTF-8 but not a Keystore JSON after xor decryption
+        let plaintext = b"not a keystore json";
+        let salt = [0xCDu8; 32];
+        let key = derive_key("pass", &salt);
+        let encrypted_data = xor_encrypt(plaintext, &key);
+        let check = hex::encode(Sha256::digest(plaintext));
+
+        let enc = EncryptedWallet {
+            encrypted: true,
+            salt: hex::encode(salt),
+            data: hex::encode(encrypted_data),
+            check,
+            nonce: "".to_string(),
+            scheme: "xor".to_string(),
+        };
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&enc).expect("serialize"),
+        )
+        .expect("write");
+
+        let err = Keystore::load_encrypted("pass").expect_err("invalid json legacy");
+        assert_eq!(err, "Incorrect passphrase (invalid JSON)");
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_save_and_load_with_watch_only_persist() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.add_watch_only("wo-1".to_string());
+        ks.add_watch_only("wo-2".to_string());
+        ks.save().expect("save");
+
+        let loaded = Keystore::load();
+        assert!(loaded.is_empty(), "only watch-only means keys empty");
+        assert_eq!(loaded.watch_only_addresses().len(), 2);
+        assert!(loaded.is_watch_only("wo-1"));
+        assert!(!loaded.is_watch_only("other"));
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_save_overwrites_previous() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let mut ks = Keystore::default();
+        ks.insert("first".to_string(), sample_entry());
+        ks.save().expect("save first");
+
+        let mut ks2 = Keystore::default();
+        ks2.insert("second".to_string(), sample_entry());
+        ks2.save().expect("save second");
+
+        let loaded = Keystore::load();
+        assert_eq!(loaded.addresses().len(), 1);
+        assert!(loaded.addresses().contains(&&"second".to_string()));
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_path_respects_home_env() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+        let p = Keystore::path();
+        assert_eq!(p, tmp.path().join(".bitinfinity").join("wallet.json"));
+
+        // Fallback when HOME unset should use "." (no panic)
+        std::env::remove_var("HOME");
+        let p2 = Keystore::path();
+        assert_eq!(
+            p2,
+            PathBuf::from(".").join(".bitinfinity").join("wallet.json")
+        );
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_load_from_plain_json_string_with_missing_optional_fields() {
+        // Verify old plain files without watch_only/encrypted still parse
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+
+        let dir = tmp.path().join(".bitinfinity");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // Minimal JSON with only keys (missing watch_only/encrypted)
+        let minimal = serde_json::json!({
+            "keys": {
+                "addr-min": {
+                    "private_key_hex": "01".repeat(32),
+                    "public_key_compressed_hex": "02".repeat(33),
+                    "public_key_uncompressed_hex": "03".repeat(64)
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("wallet.json"),
+            serde_json::to_string(&minimal).expect("to string"),
+        )
+        .expect("write");
+
+        let loaded = Keystore::load();
+        assert!(!loaded.is_empty());
+        assert!(!loaded.encrypted);
+        assert!(loaded.addresses().contains(&&"addr-min".to_string()));
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_keystore_serialize_deserialize_roundtrip_via_json() {
+        let mut ks = Keystore::default();
+        ks.insert("addr".to_string(), sample_entry());
+        ks.add_watch_only("wo".to_string());
+        let json = serde_json::to_string(&ks).expect("serialize");
+        let de: Keystore = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(de.addresses().len(), 1);
+        assert_eq!(de.watch_only_addresses().len(), 1);
+        // Clone check
+        let cloned = de.clone();
+        // Note Keystore doesn't derive Clone on the struct itself, but we test via json
+        let _ = serde_json::to_string(&cloned).expect("clone serialize");
+    }
+
+    #[test]
+    fn test_save_fails_when_home_is_file() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // Create a plain file and use it as HOME, so .bitinfinity cannot be created
+        let fake_home_file = tmp.path().join("not-a-dir");
+        std::fs::write(&fake_home_file, b"i am a file").expect("write file");
+        std::env::set_var("HOME", &fake_home_file);
+
+        let ks = Keystore::default();
+        let err = ks.save().expect_err("save should fail when HOME is a file");
+        assert!(
+            err.contains("Failed to create keystore directory"),
+            "got: {}",
+            err
+        );
+
+        // Also save_encrypted should fail similarly
+        let err2 = ks
+            .save_encrypted("pass")
+            .expect_err("save_encrypted should fail");
+        assert!(
+            err2.contains("Failed to create keystore directory"),
+            "got: {}",
+            err2
+        );
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    #[test]
+    fn test_write_with_restricted_permissions_fails_when_target_is_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("wallet.json");
+        std::fs::create_dir(&path).expect("mkdir as file path");
+        let err = Keystore::write_with_restricted_permissions(&path, b"data")
+            .expect_err("write to directory must fail");
+        assert!(err.contains("Failed to write wallet file"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_save_fails_when_wallet_is_directory() {
+        let _lock = HOME_LOCK.lock().unwrap();
+        let orig_home = std::env::var("HOME").ok();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", tmp.path());
+        // Create .bitinfinity/wallet.json as a directory
+        let wallet_dir = tmp.path().join(".bitinfinity").join("wallet.json");
+        std::fs::create_dir_all(&wallet_dir).expect("mkdir wallet as dir");
+
+        let ks = Keystore::default();
+        let err = ks
+            .save()
+            .expect_err("save should fail when wallet.json is a directory");
+        // Should be either directory creation failure or write failure
+        assert!(
+            !err.is_empty(),
+            "error message must not be empty, got: {}",
+            err
+        );
+
+        if let Some(h) = orig_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 }

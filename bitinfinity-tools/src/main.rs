@@ -328,10 +328,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("==============================");
             println!();
 
-            // Use provided validator key or generate a placeholder
-            let validator_pubkey = validator_key.unwrap_or_else(|| {
-                "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp".to_string()
-            });
+            // SECURITY: fail closed if validator key not provided
+            // Previously defaulted to hardcoded placeholder which could ship
+            // genesis with a well-known/absent key.
+            let validator_pubkey = match validator_key {
+                Some(k) => k,
+                None => {
+                    eprintln!("Error: --validator-key is required for genesis generation. Generate one with `bitinfinity-tools generate-keypair` or `bitinfinity-neard genkey` and provide --validator-key ed25519:<pubkey>");
+                    std::process::exit(1);
+                }
+            };
 
             let validator = genesis_builder::ValidatorConfig {
                 account_id: validator_account,
@@ -393,9 +399,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let rendered = serde_json::to_string_pretty(&payload)?;
             if let Some(path) = output {
-                std::fs::write(&path, &rendered)?;
-                println!("Wrote keypair to {}", path.display());
+                #[cfg(unix)]
+                {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&path)?;
+                    file.write_all(rendered.as_bytes())?;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::write(&path, &rendered)?;
+                }
+                println!("Wrote keypair to {} (0600)", path.display());
             } else {
+                eprintln!(
+                    "WARNING: Private key printed to stdout. Use --output <file> with 0600 perms instead."
+                );
                 println!("{}", rendered);
             }
         }

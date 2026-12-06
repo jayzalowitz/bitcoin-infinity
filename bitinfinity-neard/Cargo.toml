@@ -10,11 +10,9 @@ description = "Bitcoin Infinity node runner - NEAR with Bitcoin addresses"
 bitinfinity-pq = { path = "../bitinfinity-pq" }
 hex.workspace = true
 zeroize = "1"
-tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tracing = "0.1"
 tracing-subscriber = "0.3"
 rand = "0.8"
 ed25519-dalek = "3"

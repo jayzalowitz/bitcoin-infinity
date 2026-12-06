@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Infinity RPC Compatibility Matrix — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>rpc-compatibility-matrix.html</span> &nbsp;·&nbsp; <a href="rpc-compatibility-matrix.md">View source .md</a></nav>
+    <article class="md">
+<h1>Bitcoin Infinity RPC Compatibility Matrix</h1>
+<p>This matrix tracks Bitcoin Core RPC compatibility for the Issue #11 Tier 1/2/3 method sets, plus intentional PoS-chain stubs.</p>
+<p>Status legend:</p>
+<ul>
+<li><code>Core-like</code>: behaves close to Bitcoin Core semantics.</li>
+<li><code>Adapted</code>: implemented, but semantics are adapted for account-based PoS internals.</li>
+<li><code>Intentional stub</code>: explicitly unsupported by design, with descriptive error messaging.</li>
+</ul>
+<h2>Tier 1 (wallet-critical)</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>getblockheader</code></td>
+<td>Core-like</td>
+<td>Implemented with header lookup and Bitcoin-like response shape.</td>
+</tr>
+<tr>
+<td><code>gettransaction</code></td>
+<td>Adapted</td>
+<td>Implemented over tx cache + chain status model.</td>
+</tr>
+<tr>
+<td><code>listunspent</code></td>
+<td>Adapted</td>
+<td>Implemented via synthetic UTXO model over account balances.</td>
+</tr>
+<tr>
+<td><code>lockunspent</code> / <code>listlockunspent</code></td>
+<td>Core-like</td>
+<td>Implemented wallet lock-state tracking.</td>
+</tr>
+<tr>
+<td><code>getaddressinfo</code></td>
+<td>Adapted</td>
+<td>Implemented with Bitcoin-style fields and chain-specific internals.</td>
+</tr>
+<tr>
+<td><code>scantxoutset</code></td>
+<td>Adapted</td>
+<td>Implemented against address/account state, returns scan summary.</td>
+</tr>
+<tr>
+<td><code>getrawtransaction</code></td>
+<td>Adapted</td>
+<td>Implemented via cache + decode pathways.</td>
+</tr>
+<tr>
+<td><code>createrawtransaction</code></td>
+<td>Adapted</td>
+<td>Implemented for Bitcoin-style construction in BIT workflow.</td>
+</tr>
+<tr>
+<td><code>signrawtransactionwithwallet</code></td>
+<td>Adapted</td>
+<td>Implemented with wallet unlock enforcement and chain signing bridge.</td>
+</tr>
+</tbody></table>
+<h2>Tier 2 (PSBT/HWW workflow)</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>createpsbt</code></td>
+<td>Adapted</td>
+<td>Implemented PSBT construction path.</td>
+</tr>
+<tr>
+<td><code>walletprocesspsbt</code></td>
+<td>Adapted</td>
+<td>Implemented; now enforces unlocked wallet (<code>-13</code> when locked).</td>
+</tr>
+<tr>
+<td><code>finalizepsbt</code></td>
+<td>Adapted</td>
+<td>Implemented with signed-input validation.</td>
+</tr>
+<tr>
+<td><code>decodepsbt</code></td>
+<td>Adapted</td>
+<td>Implemented decode/inspection response.</td>
+</tr>
+<tr>
+<td><code>walletcreatefundedpsbt</code></td>
+<td>Adapted</td>
+<td>Implemented funding + PSBT creation flow.</td>
+</tr>
+<tr>
+<td><code>analyzepsbt</code></td>
+<td>Adapted</td>
+<td>Implemented signer/complete analysis reporting.</td>
+</tr>
+<tr>
+<td><code>combinepsbt</code></td>
+<td>Adapted</td>
+<td>Implemented merge and mismatch guards.</td>
+</tr>
+<tr>
+<td><code>utxoupdatepsbt</code></td>
+<td>Adapted</td>
+<td>Implemented update/roundtrip handling.</td>
+</tr>
+</tbody></table>
+<h2>Wallet lifecycle/control</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>listwallets</code></td>
+<td>Adapted</td>
+<td>Implemented with active loaded-wallet visibility.</td>
+</tr>
+<tr>
+<td><code>loadwallet</code></td>
+<td>Adapted</td>
+<td>Implemented alias load semantics in single-keystore mode.</td>
+</tr>
+<tr>
+<td><code>unloadwallet</code></td>
+<td>Adapted</td>
+<td>Implemented unload semantics with lock/passphrase clearing.</td>
+</tr>
+<tr>
+<td><code>createwallet</code></td>
+<td>Adapted</td>
+<td>Implemented alias create/load semantics (virtual wallet aliases).</td>
+</tr>
+<tr>
+<td><code>listwalletdir</code></td>
+<td>Adapted</td>
+<td>Implemented active alias listing.</td>
+</tr>
+<tr>
+<td><code>getwalletinfo</code></td>
+<td>Adapted</td>
+<td>Implemented wallet-loaded gating and dynamic wallet name.</td>
+</tr>
+</tbody></table>
+<h2>Tier 3 (explorer/monitoring)</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>getblock</code></td>
+<td>Adapted</td>
+<td>Implemented with verbosity options mapped to chain-backed data.</td>
+</tr>
+<tr>
+<td><code>getblockstats</code></td>
+<td>Adapted</td>
+<td>Implemented per-block statistics surface.</td>
+</tr>
+<tr>
+<td><code>getchaintips</code></td>
+<td>Adapted</td>
+<td>Implemented chain-tip reporting from node status.</td>
+</tr>
+<tr>
+<td><code>getmempoolentry</code></td>
+<td>Adapted</td>
+<td>Implemented; now pending-only (<code>-5</code> for non-pending entries).</td>
+</tr>
+<tr>
+<td><code>getmempoolancestors</code></td>
+<td>Adapted</td>
+<td>Implemented pending graph traversal with transitive lookup + verbose mode.</td>
+</tr>
+<tr>
+<td><code>getmempooldescendants</code></td>
+<td>Adapted</td>
+<td>Implemented pending graph traversal with transitive lookup + verbose mode.</td>
+</tr>
+<tr>
+<td><code>getrawmempool</code></td>
+<td>Adapted</td>
+<td>Implemented pending tx listing (verbose and non-verbose).</td>
+</tr>
+</tbody></table>
+<h2>Intentional PoS/architecture stubs</h2>
+<table>
+<thead>
+<tr>
+<th>Method(s)</th>
+<th>Status</th>
+<th>Rationale</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>generate</code>, <code>generatetoaddress</code>, <code>generatetodescriptor</code></td>
+<td>Intentional stub</td>
+<td>Bitcoin Infinity is PoS; no CPU mining RPC support.</td>
+</tr>
+<tr>
+<td><code>getblocktemplate</code>, <code>generateblock</code>, <code>submitblock</code></td>
+<td>Intentional stub</td>
+<td>No PoW template/block-mining workflow in PoS consensus.</td>
+</tr>
+<tr>
+<td><code>addnode</code>, <code>disconnectnode</code>, <code>onetry</code></td>
+<td>Intentional stub</td>
+<td>Peer management delegated to node networking layer.</td>
+</tr>
+<tr>
+<td><code>getblockfilter</code></td>
+<td>Intentional stub</td>
+<td>Compact block filter support not provided in current architecture.</td>
+</tr>
+</tbody></table>
+<h2>Bitcoin Infinity extensions</h2>
+<p>The v89 Patoshi design defines <code>getpatoshistatus</code>, <code>patoshiunlock</code>, and <code>patoshistake</code> for v2 locks created at genesis. See <a href="rpc-integration-playbook.html#patoshi-owner-operations">Patoshi owner operations</a> for parameters and signing commands.</p>
+<h2>Current caveats</h2>
+<ul>
+<li>Mempool methods are backed by pending tx cache semantics, not a native Bitcoin mempool.</li>
+<li>Wallet-scoped RPCs consistently return <code>-18</code> when no wallet is loaded.</li>
+<li>Wallet aliases are virtual and map to a single underlying keystore backend.</li>
+<li>Several wallet/UTXO responses are synthetic adapters over account-based state.</li>
+<li>Compatibility is continuously enforced through auth-coverage checks, targeted unit tests, and CI/nightly fuzz pipelines.</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

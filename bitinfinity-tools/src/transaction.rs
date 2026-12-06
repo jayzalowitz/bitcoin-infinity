@@ -236,4 +236,273 @@ mod tests {
         let receipt = processor.execute_transaction(&tx);
         println!("Transaction receipt: {:?}", receipt);
     }
+
+    fn test_keypair_with_address() -> (secp256k1::SecretKey, String) {
+        use secp256k1::SecretKey;
+        let mut seed = [0u8; 32];
+        seed[31] = 1;
+        let sk = SecretKey::from_slice(&seed).expect("scalar 1 valid");
+        let secp = secp256k1::Secp256k1::new();
+        let pk = sk.public_key(&secp);
+        let addr = crate::signature_recovery::derive_bitcoin_address_for_test(&pk);
+        (sk, addr)
+    }
+
+    fn sign_tx(tx: &Transaction, sk: &secp256k1::SecretKey) -> Transaction {
+        let secp = secp256k1::Secp256k1::new();
+        let hash = tx.hash();
+        let msg = secp256k1::Message::from_digest(hash);
+        let sig = secp.sign_ecdsa_recoverable(&msg, sk);
+        let (rec_id, compact) = sig.serialize_compact();
+        let mut sig_vec = compact.to_vec();
+        sig_vec.push(rec_id.to_i32() as u8);
+        // sanity: derives to `from`
+        let mut signed = tx.clone();
+        signed.signature = sig_vec;
+        // The signature must validate against the sender address.
+        let v = signed.validate_signature();
+        assert!(v.is_valid, "fresh signature must validate: {:?}", v.error);
+        signed
+    }
+
+    #[test]
+    fn test_transaction_hash_sensitivity() {
+        let base = Transaction {
+            from: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".to_string(),
+            to: "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string(),
+            amount: 100u128,
+            nonce: 1,
+            gas_price: 1,
+            gas_limit: 21000,
+            signature: vec![0u8; 65],
+        };
+        let h0 = base.hash();
+        // Changing any hashed field changes the hash.
+        let mut a = base.clone();
+        a.amount = 101;
+        assert_ne!(a.hash(), h0);
+        let mut b = base.clone();
+        b.nonce = 2;
+        assert_ne!(b.hash(), h0);
+        let mut c = base.clone();
+        c.from = "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH".to_string();
+        assert_ne!(c.hash(), h0);
+        let mut d = base.clone();
+        d.to = "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH".to_string();
+        assert_ne!(d.hash(), h0);
+        // gas_price/gas_limit/signature are not part of the signed hash.
+        let mut e = base.clone();
+        e.gas_price = 99;
+        e.gas_limit = 1;
+        assert_eq!(e.hash(), h0);
+    }
+
+    #[test]
+    fn test_transaction_validation_valid_and_wrong_length() {
+        let (sk, addr) = test_keypair_with_address();
+        let mut unsigned = Transaction {
+            from: addr.clone(),
+            to: "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string(),
+            amount: 50u128,
+            nonce: 7,
+            gas_price: 1,
+            gas_limit: 21000,
+            signature: vec![0u8; 65],
+        };
+        // Bad length -> invalid before any crypto.
+        unsigned.signature = vec![0u8; 64];
+        let v_short = unsigned.validate_signature();
+        assert!(!v_short.is_valid);
+        assert!(v_short.error.as_ref().unwrap().contains("length"));
+
+        // Valid signature validates and reports the signer address.
+        let signed = sign_tx(
+            &Transaction {
+                from: addr.clone(),
+                to: "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string(),
+                amount: 50u128,
+                nonce: 7,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let v = signed.validate_signature();
+        assert!(v.is_valid, "error: {:?}", v.error);
+        assert_eq!(v.signer_address.as_deref(), Some(addr.as_str()));
+
+        // Tampering with the amount invalidates the signature.
+        let mut tampered = signed.clone();
+        tampered.amount = 51;
+        let v_tampered = tampered.validate_signature();
+        assert!(!v_tampered.is_valid);
+    }
+
+    #[test]
+    fn test_transaction_execution_success_transfers_and_nonces() {
+        let (sk, from) = test_keypair_with_address();
+        let to = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string();
+        let mut accounts = AccountManager::new();
+        accounts.create_account(from.clone(), 1_000u128).unwrap();
+        accounts.create_account(to.clone(), 0u128).unwrap();
+        let mut processor = TransactionProcessor::new(accounts);
+        let signed = sign_tx(
+            &Transaction {
+                from: from.clone(),
+                to: to.clone(),
+                amount: 100u128,
+                nonce: 0,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let receipt = processor.execute_transaction(&signed);
+        assert_eq!(receipt.status, TransactionStatus::Success);
+        assert!(receipt.error.is_none());
+        assert_eq!(receipt.gas_used, 21000);
+        assert!(receipt.transaction_hash.starts_with("0x"));
+        assert_eq!(processor.get_account_balance(&from), Some(900));
+        assert_eq!(processor.get_account_balance(&to), Some(100));
+        assert_eq!(processor.get_account_balance("nonexistent"), None);
+        // Nonce incremented via AccountManager::execute_transfer.
+        assert_eq!(processor.accounts.get_account(&from).unwrap().nonce, 1);
+    }
+
+    #[test]
+    fn test_transaction_execution_insufficient_balance_fails() {
+        let (sk, from) = test_keypair_with_address();
+        let to = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string();
+        let mut accounts = AccountManager::new();
+        accounts.create_account(from.clone(), 10u128).unwrap();
+        accounts.create_account(to.clone(), 0u128).unwrap();
+        let mut processor = TransactionProcessor::new(accounts);
+        let signed = sign_tx(
+            &Transaction {
+                from: from.clone(),
+                to: to.clone(),
+                amount: 1_000u128,
+                nonce: 0,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let receipt = processor.execute_transaction(&signed);
+        assert_eq!(receipt.status, TransactionStatus::Failed);
+        assert!(receipt.error.as_ref().unwrap().contains("Insufficient"));
+        assert_eq!(receipt.gas_used, 21000);
+        // Balances unchanged on failure.
+        assert_eq!(processor.get_account_balance(&from), Some(10));
+        assert_eq!(processor.get_account_balance(&to), Some(0));
+    }
+
+    #[test]
+    fn test_transaction_execution_missing_sender_fails() {
+        let (sk, from) = test_keypair_with_address();
+        let to = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string();
+        let mut accounts = AccountManager::new();
+        accounts.create_account(to.clone(), 0u128).unwrap();
+        // `from` intentionally absent.
+        let mut processor = TransactionProcessor::new(accounts);
+        let signed = sign_tx(
+            &Transaction {
+                from: from.clone(),
+                to: to.clone(),
+                amount: 1u128,
+                nonce: 0,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let receipt = processor.execute_transaction(&signed);
+        assert_eq!(receipt.status, TransactionStatus::Failed);
+        assert!(receipt.error.as_ref().unwrap().contains("not found"));
+        assert_eq!(receipt.gas_used, 0);
+    }
+
+    #[test]
+    fn test_transaction_execution_bad_signature_fails_with_zero_gas() {
+        let (sk, _) = test_keypair_with_address();
+        let (_, addr2) = test_keypair_with_address();
+        let _ = addr2;
+        let mut accounts = AccountManager::new();
+        let from = crate::signature_recovery::derive_bitcoin_address_for_test(
+            &sk.public_key(&secp256k1::Secp256k1::new()),
+        );
+        let to = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string();
+        accounts.create_account(from.clone(), 1_000u128).unwrap();
+        accounts.create_account(to.clone(), 0u128).unwrap();
+        let mut processor = TransactionProcessor::new(accounts);
+        let bad = Transaction {
+            from: from.clone(),
+            to: to.clone(),
+            amount: 1u128,
+            nonce: 0,
+            gas_price: 1,
+            gas_limit: 21000,
+            signature: vec![0u8; 65],
+        };
+        let receipt = processor.execute_transaction(&bad);
+        assert_eq!(receipt.status, TransactionStatus::Failed);
+        assert_eq!(receipt.gas_used, 0);
+        assert!(receipt.error.is_some());
+    }
+
+    #[test]
+    fn test_transaction_execute_block_batch() {
+        let (sk, from) = test_keypair_with_address();
+        let to = "1FP5gk4z7mDdSb3m3YvUwFb1BDUvcLYe1F".to_string();
+        let mut accounts = AccountManager::new();
+        accounts.create_account(from.clone(), 1_000u128).unwrap();
+        accounts.create_account(to.clone(), 0u128).unwrap();
+        let mut processor = TransactionProcessor::new(accounts);
+        let tx1 = sign_tx(
+            &Transaction {
+                from: from.clone(),
+                to: to.clone(),
+                amount: 10u128,
+                nonce: 0,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let tx2 = sign_tx(
+            &Transaction {
+                from: from.clone(),
+                to: to.clone(),
+                amount: 20u128,
+                nonce: 1,
+                gas_price: 1,
+                gas_limit: 21000,
+                signature: vec![0u8; 65],
+            },
+            &sk,
+        );
+        let bad = Transaction {
+            from: from.clone(),
+            to: to.clone(),
+            amount: 5u128,
+            nonce: 2,
+            gas_price: 1,
+            gas_limit: 21000,
+            signature: vec![0u8; 65],
+        };
+        let receipts = processor.execute_block(vec![tx1, tx2, bad]);
+        assert_eq!(receipts.len(), 3);
+        assert_eq!(receipts[0].status, TransactionStatus::Success);
+        assert_eq!(receipts[1].status, TransactionStatus::Success);
+        assert_eq!(receipts[2].status, TransactionStatus::Failed);
+        assert_eq!(processor.get_account_balance(&from), Some(970));
+        assert_eq!(processor.get_account_balance(&to), Some(30));
+        // Empty block is a no-op.
+        assert!(processor.execute_block(vec![]).is_empty());
+    }
 }

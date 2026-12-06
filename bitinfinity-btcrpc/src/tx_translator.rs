@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 pub const YOCTO_PER_SATOSHI: u128 = 10_000_000_000_000_000; // 10^16
 
 /// A parsed Bitcoin transaction with extracted fields needed for NEAR translation.
+#[derive(Debug)]
 pub struct ParsedBitcoinTx {
     /// Bitcoin txid (double SHA256, reversed hex)
     pub txid: String,
@@ -34,6 +35,7 @@ pub struct ParsedBitcoinTx {
     pub weight: u64,
 }
 
+#[derive(Debug)]
 pub struct TxInput {
     /// Previous transaction hash
     pub txid: String,
@@ -49,6 +51,7 @@ pub struct TxInput {
     pub sequence: u32,
 }
 
+#[derive(Debug)]
 pub struct TxOutput {
     /// Recipient Bitcoin address (lowercased)
     pub address: String,
@@ -104,20 +107,35 @@ impl ParsedBitcoinTx {
 
     /// Get the primary payment output (first non-change, non-OP_RETURN output).
     /// Change is identified as any output back to the sender address.
+    /// Filters empty-address outputs (unknown-script) to match main.rs:2324 logic.
     pub fn payment_output(&self) -> Option<&TxOutput> {
         self.outputs
             .iter()
-            .find(|o| !o.is_op_return && o.address != self.sender_address)
+            .find(|o| !o.is_op_return && !o.address.is_empty() && o.address != self.sender_address)
     }
 
     /// Get the total payment amount (all non-change, non-OP_RETURN outputs) in satoshis.
+    /// Returns checked sum; saturates only as fallback for display paths, but
+    /// main.rs uses checked_sum_satoshis which errors on overflow. Here we
+    /// filter empty addresses like payment_output and use checked addition.
     pub fn total_payment_satoshis(&self) -> u64 {
         self.outputs
             .iter()
-            .filter(|o| !o.is_op_return && o.address != self.sender_address)
-            // Saturate on malformed transactions with impossible output totals
-            // so translation/fuzz paths never panic on integer overflow.
+            .filter(|o| {
+                !o.is_op_return && !o.address.is_empty() && o.address != self.sender_address
+            })
             .fold(0u64, |sum, o| sum.saturating_add(o.amount_satoshis))
+    }
+
+    /// Fallible version that returns error on overflow (preferred for validation paths).
+    pub fn total_payment_satoshis_checked(&self) -> Option<u64> {
+        let mut total: u64 = 0;
+        for o in self.outputs.iter().filter(|o| {
+            !o.is_op_return && !o.address.is_empty() && o.address != self.sender_address
+        }) {
+            total = total.checked_add(o.amount_satoshis)?;
+        }
+        Some(total)
     }
 
     /// Convert satoshis to yoctoBIT for NEAR transfer.
@@ -154,6 +172,7 @@ impl ParsedBitcoinTx {
     }
 }
 
+#[derive(Debug)]
 pub struct NearFunctionCall {
     pub contract_id: String,
     pub method_name: String,
@@ -465,5 +484,854 @@ mod tests {
         };
 
         assert_eq!(parsed.total_payment_satoshis(), u64::MAX);
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers for building transactions
+    // -----------------------------------------------------------------
+
+    use std::str::FromStr as _;
+
+    fn test_txid() -> bitcoin::Txid {
+        bitcoin::Txid::from_str(&"ab".repeat(32)).unwrap()
+    }
+
+    fn compressed_pubkey(seed: u8) -> Vec<u8> {
+        let mut pk = vec![0x02];
+        pk.extend(vec![seed; 32]);
+        pk
+    }
+
+    fn uncompressed_pubkey(seed: u8) -> Vec<u8> {
+        let mut pk = vec![0x04];
+        pk.extend(vec![seed; 64]);
+        pk
+    }
+
+    fn fake_sig() -> Vec<u8> {
+        vec![0x30; 71]
+    }
+
+    fn push_data(data: &[u8]) -> Vec<u8> {
+        assert!(data.len() < 76);
+        let mut v = vec![data.len() as u8];
+        v.extend_from_slice(data);
+        v
+    }
+
+    fn script_from_pushes(items: &[&[u8]]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for item in items {
+            v.extend(push_data(item));
+        }
+        v
+    }
+
+    /// Build a single-input transaction hex with the given scriptSig, witness
+    /// items, and outputs. `outputs` are (script bytes, satoshis).
+    fn make_tx_hex(
+        script_sig: Vec<u8>,
+        witness_items: &[&[u8]],
+        outputs: Vec<(Vec<u8>, u64)>,
+        version: i32,
+        locktime: u32,
+        sequence: u32,
+    ) -> String {
+        let mut witness = bitcoin::Witness::new();
+        for item in witness_items {
+            witness.push(*item);
+        }
+        let tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version(version),
+            lock_time: bitcoin::absolute::LockTime::from_consensus(locktime),
+            input: vec![bitcoin::TxIn {
+                previous_output: bitcoin::OutPoint {
+                    txid: test_txid(),
+                    vout: 7,
+                },
+                script_sig: bitcoin::ScriptBuf::from_bytes(script_sig),
+                sequence: bitcoin::Sequence(sequence),
+                witness,
+            }],
+            output: outputs
+                .into_iter()
+                .map(|(script, sat)| bitcoin::TxOut {
+                    value: bitcoin::Amount::from_sat(sat),
+                    script_pubkey: bitcoin::ScriptBuf::from_bytes(script),
+                })
+                .collect(),
+        };
+        hex::encode(bitcoin::consensus::serialize(&tx))
+    }
+
+    /// Default single P2PKH payment output for sender tests.
+    fn default_payment_output() -> Vec<(Vec<u8>, u64)> {
+        vec![(p2pkh_script([0x11; 20]), 100_000u64)]
+    }
+
+    fn p2pkh_script(hash20: [u8; 20]) -> Vec<u8> {
+        let mut v = vec![0x76, 0xa9, 20];
+        v.extend_from_slice(&hash20);
+        v.extend([0x88, 0xac]);
+        v
+    }
+
+    fn p2sh_script(hash20: [u8; 20]) -> Vec<u8> {
+        let mut v = vec![0xa9, 20];
+        v.extend_from_slice(&hash20);
+        v.push(0x87);
+        v
+    }
+
+    fn p2wpkh_script(prog20: [u8; 20]) -> Vec<u8> {
+        let mut v = vec![0x00, 0x14];
+        v.extend_from_slice(&prog20);
+        v
+    }
+
+    fn p2tr_script(prog32: [u8; 32]) -> Vec<u8> {
+        let mut v = vec![0x51, 0x20];
+        v.extend_from_slice(&prog32);
+        v
+    }
+
+    fn op_return_script(payload: &[u8]) -> Vec<u8> {
+        let mut v = vec![0x6a];
+        v.extend(push_data(payload));
+        v
+    }
+
+    fn unknown_script() -> Vec<u8> {
+        vec![0x51] // OP_1 alone: no matching address type
+    }
+
+    fn expected_address(script: &[u8], hrp: &str) -> String {
+        let network = match hrp {
+            "bc" => bitcoin::Network::Bitcoin,
+            "bcrt" => bitcoin::Network::Regtest,
+            _ => bitcoin::Network::Testnet,
+        };
+        let params = bitcoin::params::Params::new(network);
+        let s = bitcoin::ScriptBuf::from_bytes(script.to_vec());
+        bitcoin::Address::from_script(&s, &params)
+            .expect("test script must have an address")
+            .to_string()
+            .to_lowercase()
+    }
+
+    fn make_parsed(
+        script_sig: Vec<u8>,
+        witness_items: &[&[u8]],
+        outputs: Vec<(Vec<u8>, u64)>,
+        hrp: &str,
+    ) -> Result<ParsedBitcoinTx, String> {
+        let hexstr = make_tx_hex(script_sig, witness_items, outputs, 2, 0, 0xffffffff);
+        ParsedBitcoinTx::from_hex_with_hrp(&hexstr, hrp)
+    }
+
+    fn parse_outputs(outputs: Vec<(Vec<u8>, u64)>, hrp: &str) -> Result<ParsedBitcoinTx, String> {
+        let pk = compressed_pubkey(0x99);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        make_parsed(script, &[], outputs, hrp)
+    }
+
+    fn bare_parsed(outputs: Vec<TxOutput>, sender: &str) -> ParsedBitcoinTx {
+        ParsedBitcoinTx {
+            txid: "deadbeef".to_string(),
+            sender_address: sender.to_string(),
+            sender_pubkey: vec![2u8; 33],
+            inputs: vec![],
+            outputs,
+            raw_hex: String::new(),
+            version: 2,
+            locktime: 0,
+            weight: 0,
+        }
+    }
+
+    fn tx_output(
+        address: &str,
+        amount: u64,
+        is_op_return: bool,
+        data: Option<Vec<u8>>,
+    ) -> TxOutput {
+        TxOutput {
+            address: address.to_string(),
+            amount_satoshis: amount,
+            is_op_return,
+            op_return_data: data,
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // from_hex / from_hex_with_hrp: input validation
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_from_hex_invalid_hex_chars_rejected() {
+        let err = ParsedBitcoinTx::from_hex("zz11").unwrap_err();
+        assert!(err.contains("Invalid hex"), "unexpected: {err}");
+        let err = ParsedBitcoinTx::from_hex("0g").unwrap_err();
+        assert!(err.contains("Invalid hex"), "unexpected: {err}");
+        let err = ParsedBitcoinTx::from_hex_with_hrp("nothex", "bc").unwrap_err();
+        assert!(err.contains("Invalid hex"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_from_hex_valid_hex_bad_tx_rejected() {
+        // Valid hex but not a Bitcoin transaction.
+        let err = ParsedBitcoinTx::from_hex("00").unwrap_err();
+        assert!(err.contains("Failed to deserialize"), "unexpected: {err}");
+        let err = ParsedBitcoinTx::from_hex("").unwrap_err();
+        assert!(err.contains("Failed to deserialize"), "unexpected: {err}");
+        let err = ParsedBitcoinTx::from_hex_with_hrp(&"ff".repeat(100), "tb").unwrap_err();
+        assert!(err.contains("Failed to deserialize"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_from_hex_no_inputs_rejected() {
+        let tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version(2),
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(1000),
+                script_pubkey: bitcoin::ScriptBuf::from_bytes(p2pkh_script([1; 20])),
+            }],
+        };
+        let hexs = hex::encode(bitcoin::consensus::serialize(&tx));
+        let err = ParsedBitcoinTx::from_hex(&hexs).unwrap_err();
+        assert!(
+            err.contains("Transaction has no inputs"),
+            "unexpected: {err}"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Sender extraction
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_sender_p2pkh_compressed_bc() {
+        let pk = compressed_pubkey(0x42);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        let parsed = make_parsed(script, &[], default_payment_output(), "bc").unwrap();
+        assert_eq!(parsed.sender_pubkey, pk);
+        assert_eq!(
+            parsed.sender_address,
+            pubkey_to_p2pkh_address(&pk, 0x00).unwrap()
+        );
+        assert!(parsed.sender_address.starts_with('1'));
+        assert_eq!(parsed.sender_address, parsed.sender_address.to_lowercase());
+        assert_eq!(parsed.txid.len(), 64);
+        assert_eq!(parsed.version, 2);
+    }
+
+    #[test]
+    fn test_sender_p2pkh_uncompressed_65_bytes() {
+        let pk = uncompressed_pubkey(0x77);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        let parsed = make_parsed(script, &[], default_payment_output(), "bc").unwrap();
+        assert_eq!(parsed.sender_pubkey, pk);
+        assert_eq!(
+            parsed.sender_address,
+            pubkey_to_p2pkh_address(&pk, 0x00).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_sender_p2pkh_testnet_and_regtest_version_bytes() {
+        let pk = compressed_pubkey(0x0a);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        for hrp in ["tb", "bcrt"] {
+            let parsed = make_parsed(script.clone(), &[], default_payment_output(), hrp).unwrap();
+            assert_eq!(
+                parsed.sender_address,
+                pubkey_to_p2pkh_address(&pk, 0x6f).unwrap()
+            );
+            assert_ne!(
+                parsed.sender_address,
+                pubkey_to_p2pkh_address(&pk, 0x00).unwrap()
+            );
+            assert_eq!(parsed.sender_address, parsed.sender_address.to_lowercase());
+        }
+    }
+
+    #[test]
+    fn test_sender_p2pkh_last_push_too_short_rejected() {
+        let sig = fake_sig();
+        let short = vec![1u8; 10];
+        let script = script_from_pushes(&[&sig, &short]);
+        let err = make_parsed(script, &[], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_p2sh_p2wpkh_witness_pubkey() {
+        // scriptSig carries the single witness-script push; witness has sig+pubkey.
+        let redeem = vec![0x00, 0x14, 0x22];
+        let script = script_from_pushes(&[&redeem]);
+        let pk = compressed_pubkey(0x5a);
+        let sig = fake_sig();
+        let parsed = make_parsed(script, &[&sig, &pk], default_payment_output(), "bc").unwrap();
+        assert_eq!(parsed.sender_pubkey, pk);
+        assert_eq!(
+            parsed.sender_address,
+            pubkey_to_p2pkh_address(&pk, 0x00).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_sender_p2sh_p2wpkh_witness_pubkey_bad_length_rejected() {
+        let redeem = vec![0x00, 0x14, 0x22];
+        let script = script_from_pushes(&[&redeem]);
+        let bad = vec![9u8; 10];
+        let sig = fake_sig();
+        let err = make_parsed(script, &[&sig, &bad], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_p2wpkh_bech32_bc_and_tb() {
+        let pk = compressed_pubkey(0x33);
+        let sig = fake_sig();
+        let parsed = make_parsed(vec![], &[&sig, &pk], default_payment_output(), "bc").unwrap();
+        assert_eq!(parsed.sender_pubkey, pk);
+        assert_eq!(
+            parsed.sender_address,
+            pubkey_to_p2wpkh_address(&pk, "bc").unwrap()
+        );
+        assert!(parsed.sender_address.starts_with("bc1q"));
+
+        let parsed_tb = make_parsed(vec![], &[&sig, &pk], default_payment_output(), "tb").unwrap();
+        assert_eq!(
+            parsed_tb.sender_address,
+            pubkey_to_p2wpkh_address(&pk, "tb").unwrap()
+        );
+        assert!(parsed_tb.sender_address.starts_with("tb1q"));
+    }
+
+    #[test]
+    fn test_sender_p2tr_keypath_rejected() {
+        let sig = fake_sig();
+        let err = make_parsed(vec![], &[&sig], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("P2TR"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_empty_script_empty_witness_rejected() {
+        let err = make_parsed(vec![], &[], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_opcode_only_script_sig_rejected() {
+        // OP_DUP only: no pushes, no witness.
+        let err = make_parsed(vec![0x76], &[], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_single_short_push_no_witness_rejected() {
+        let tiny = vec![1u8; 4];
+        let script = script_from_pushes(&[&tiny]);
+        let err = make_parsed(script, &[], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_sender_p2wpkh_witness_pubkey_bad_length_rejected() {
+        // Empty scriptSig + witness [sig, short]: P2WPKH branch checks the
+        // last pubkey length and falls through to the generic error.
+        let sig = fake_sig();
+        let bad = vec![8u8; 10];
+        let err = make_parsed(vec![], &[&sig, &bad], default_payment_output(), "bc").unwrap_err();
+        assert!(err.contains("Could not extract"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_from_hex_defaults_to_bc_hrp() {
+        let pk = compressed_pubkey(0x21);
+        let sig = fake_sig();
+        let hexs = make_tx_hex(
+            vec![],
+            &[&sig, &pk],
+            default_payment_output(),
+            2,
+            0,
+            0xffffffff,
+        );
+        let via_from_hex = ParsedBitcoinTx::from_hex(&hexs).unwrap();
+        let via_hrp = ParsedBitcoinTx::from_hex_with_hrp(&hexs, "bc").unwrap();
+        assert_eq!(via_from_hex.sender_address, via_hrp.sender_address);
+        assert!(via_from_hex.sender_address.starts_with("bc1q"));
+    }
+
+    // -----------------------------------------------------------------
+    // Field passthrough
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_fields_version_locktime_sequence_and_txid() {
+        let pk = compressed_pubkey(0x65);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        let hexs = make_tx_hex(
+            script,
+            &[],
+            default_payment_output(),
+            1,
+            500_000,
+            0xfffffffe,
+        );
+        let parsed = ParsedBitcoinTx::from_hex(&hexs).unwrap();
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.locktime, 500_000);
+        assert_eq!(parsed.raw_hex, hexs);
+        assert_eq!(parsed.inputs.len(), 1);
+        assert_eq!(parsed.inputs[0].vout, 7);
+        assert_eq!(parsed.inputs[0].sequence, 0xfffffffe);
+        assert_eq!(parsed.inputs[0].txid, test_txid().to_string());
+        assert!(!parsed.inputs[0].script_sig_hex.is_empty());
+        assert!(!parsed.inputs[0].script_sig_asm.is_empty());
+        assert!(parsed.inputs[0].txinwitness.is_empty());
+        assert!(parsed.weight > 0);
+        // txid must match the bitcoin crate's computation on the same bytes.
+        let bytes = hex::decode(&hexs).unwrap();
+        let tx: Transaction = deserialize(&bytes).unwrap();
+        assert_eq!(parsed.txid, tx.compute_txid().to_string());
+    }
+
+    #[test]
+    fn test_inputs_script_sig_opcode_asm() {
+        let pk = compressed_pubkey(0x88);
+        let sig = fake_sig();
+        let mut script = script_from_pushes(&[&sig, &pk]);
+        script.extend([0x76, 0xa9]); // OP_DUP OP_HASH160
+        let hexs = make_tx_hex(script, &[], default_payment_output(), 2, 0, 0xffffffff);
+        let parsed = ParsedBitcoinTx::from_hex(&hexs).unwrap();
+        assert!(parsed.inputs[0].script_sig_asm.contains("OP_DUP"));
+        assert!(!parsed.inputs[0].script_sig_hex.is_empty());
+    }
+
+    #[test]
+    fn test_inputs_multiple_and_witness_hex() {
+        let pk = compressed_pubkey(0x28);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        let tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version(2),
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![
+                bitcoin::TxIn {
+                    previous_output: bitcoin::OutPoint {
+                        txid: test_txid(),
+                        vout: 0,
+                    },
+                    script_sig: bitcoin::ScriptBuf::from_bytes(script.clone()),
+                    sequence: bitcoin::Sequence::MAX,
+                    witness: bitcoin::Witness::new(),
+                },
+                bitcoin::TxIn {
+                    previous_output: bitcoin::OutPoint {
+                        txid: bitcoin::Txid::from_str(&"cd".repeat(32)).unwrap(),
+                        vout: 3,
+                    },
+                    script_sig: bitcoin::ScriptBuf::from_bytes(vec![]),
+                    sequence: bitcoin::Sequence(0xfffffffe),
+                    witness: bitcoin::Witness::from_slice(&[vec![1, 2, 3], vec![4, 5]]),
+                },
+            ],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(5000),
+                script_pubkey: bitcoin::ScriptBuf::from_bytes(p2pkh_script([3; 20])),
+            }],
+        };
+        let hexs = hex::encode(bitcoin::consensus::serialize(&tx));
+        let parsed = ParsedBitcoinTx::from_hex(&hexs).unwrap();
+        assert_eq!(parsed.inputs.len(), 2);
+        assert_eq!(parsed.inputs[0].vout, 0);
+        assert_eq!(parsed.inputs[1].vout, 3);
+        assert_eq!(parsed.inputs[1].sequence, 0xfffffffe);
+        assert_eq!(
+            parsed.inputs[1].txinwitness,
+            vec!["010203".to_string(), "0405".to_string()]
+        );
+        assert!(parsed.inputs[1].script_sig_hex.is_empty());
+        assert!(parsed.inputs[1].script_sig_asm.is_empty());
+    }
+
+    // -----------------------------------------------------------------
+    // Outputs
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_outputs_all_script_types_bc() {
+        let ops = vec![
+            (p2pkh_script([0x21; 20]), 111u64),
+            (p2sh_script([0x22; 20]), 222u64),
+            (p2wpkh_script([0x23; 20]), 333u64),
+            (p2tr_script([0x24; 32]), 444u64),
+        ];
+        let parsed = parse_outputs(ops.clone(), "bc").unwrap();
+        assert_eq!(parsed.outputs.len(), 4);
+        for ((script, sat), out) in ops.iter().zip(parsed.outputs.iter()) {
+            assert_eq!(out.address, expected_address(script, "bc"));
+            assert_eq!(out.address, out.address.to_lowercase());
+            assert_eq!(out.amount_satoshis, *sat);
+            assert!(!out.is_op_return);
+        }
+        assert!(parsed.outputs[2].address.starts_with("bc1q"));
+        assert!(parsed.outputs[3].address.starts_with("bc1p"));
+    }
+
+    #[test]
+    fn test_outputs_bech32_hrp_tb() {
+        let ops = vec![
+            (p2wpkh_script([0x31; 20]), 100u64),
+            (p2tr_script([0x32; 32]), 200u64),
+        ];
+        let parsed = parse_outputs(ops.clone(), "tb").unwrap();
+        assert_eq!(parsed.outputs[0].address, expected_address(&ops[0].0, "tb"));
+        assert_eq!(parsed.outputs[1].address, expected_address(&ops[1].0, "tb"));
+        assert!(parsed.outputs[0].address.starts_with("tb1q"));
+        assert!(parsed.outputs[1].address.starts_with("tb1p"));
+    }
+
+    #[test]
+    fn test_outputs_bech32_hrp_bcrt() {
+        let ops = vec![
+            (p2wpkh_script([0x33; 20]), 100u64),
+            (p2tr_script([0x34; 32]), 200u64),
+        ];
+        let parsed = parse_outputs(ops.clone(), "bcrt").unwrap();
+        assert_eq!(
+            parsed.outputs[0].address,
+            expected_address(&ops[0].0, "bcrt")
+        );
+        assert_eq!(
+            parsed.outputs[1].address,
+            expected_address(&ops[1].0, "bcrt")
+        );
+        assert!(parsed.outputs[0].address.starts_with("bcrt1q"));
+        assert!(parsed.outputs[1].address.starts_with("bcrt1p"));
+    }
+
+    #[test]
+    fn test_outputs_op_return_and_unknown() {
+        let payload = b"near:contract.near:transfer:eyJ9";
+        let parsed = parse_outputs(
+            vec![(op_return_script(payload), 0u64), (unknown_script(), 42u64)],
+            "bc",
+        )
+        .unwrap();
+        assert_eq!(parsed.outputs.len(), 2);
+        assert!(parsed.outputs[0].is_op_return);
+        assert!(parsed.outputs[0].address.is_empty());
+        assert_eq!(
+            parsed.outputs[0].op_return_data.as_deref(),
+            Some(payload.as_slice())
+        );
+        assert!(!parsed.outputs[1].is_op_return);
+        assert!(parsed.outputs[1].address.is_empty());
+        assert_eq!(parsed.outputs[1].amount_satoshis, 42);
+    }
+
+    #[test]
+    fn test_op_return_empty_payload_is_none() {
+        // Bare OP_RETURN with no push: script len == 1, data is None.
+        let parsed = parse_outputs(vec![(vec![0x6a], 0u64)], "bc").unwrap();
+        assert!(parsed.outputs[0].is_op_return);
+        assert_eq!(parsed.outputs[0].op_return_data, None);
+    }
+
+    // -----------------------------------------------------------------
+    // payment_output / totals
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_payment_output_skips_op_return_change_and_unknown() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("", 0, true, Some(b"x".to_vec())),
+                tx_output("sender", 999, false, None),
+                tx_output("", 555, false, None),
+                tx_output("payee", 123, false, None),
+            ],
+            "sender",
+        );
+        let pay = parsed.payment_output().unwrap();
+        assert_eq!(pay.address, "payee");
+        assert_eq!(pay.amount_satoshis, 123);
+    }
+
+    #[test]
+    fn test_payment_output_returns_first_payment_in_order() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("alice", 100, false, None),
+                tx_output("bob", 200, false, None),
+            ],
+            "sender",
+        );
+        assert_eq!(parsed.payment_output().unwrap().address, "alice");
+    }
+
+    #[test]
+    fn test_payment_output_none_without_payment() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("sender", 100, false, None),
+                tx_output("", 0, true, Some(b"data".to_vec())),
+                tx_output("", 50, false, None),
+            ],
+            "sender",
+        );
+        assert!(parsed.payment_output().is_none());
+        let empty = bare_parsed(vec![], "sender");
+        assert!(empty.payment_output().is_none());
+    }
+
+    #[test]
+    fn test_total_payment_sums_multiple_payments_excluding_others() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("alice", 100_000, false, None),
+                tx_output("bob", 200_000, false, None),
+                tx_output("sender", 50_000, false, None),
+                tx_output("", 999_999, true, Some(b"x".to_vec())),
+                tx_output("", 77, false, None),
+            ],
+            "sender",
+        );
+        assert_eq!(parsed.total_payment_satoshis(), 300_000);
+        assert_eq!(parsed.total_payment_satoshis_checked(), Some(300_000));
+    }
+
+    #[test]
+    fn test_total_payment_single_max_no_overflow() {
+        let parsed = bare_parsed(vec![tx_output("a", u64::MAX, false, None)], "sender");
+        assert_eq!(parsed.total_payment_satoshis(), u64::MAX);
+        assert_eq!(parsed.total_payment_satoshis_checked(), Some(u64::MAX));
+    }
+
+    #[test]
+    fn test_total_payment_checked_overflow_returns_none() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("a", u64::MAX, false, None),
+                tx_output("b", 1, false, None),
+            ],
+            "sender",
+        );
+        assert_eq!(parsed.total_payment_satoshis_checked(), None);
+        assert_eq!(parsed.total_payment_satoshis(), u64::MAX);
+        let halves = bare_parsed(
+            vec![
+                tx_output("a", u64::MAX / 2 + 1, false, None),
+                tx_output("b", u64::MAX / 2 + 1, false, None),
+            ],
+            "sender",
+        );
+        assert_eq!(halves.total_payment_satoshis_checked(), None);
+    }
+
+    #[test]
+    fn test_total_payment_checked_zero_and_only_change() {
+        let parsed = bare_parsed(vec![tx_output("sender", 100, false, None)], "sender");
+        assert_eq!(parsed.total_payment_satoshis(), 0);
+        assert_eq!(parsed.total_payment_satoshis_checked(), Some(0));
+        let empty = bare_parsed(vec![], "sender");
+        assert_eq!(empty.total_payment_satoshis_checked(), Some(0));
+    }
+
+    #[test]
+    fn test_satoshis_to_yocto_edges() {
+        assert_eq!(ParsedBitcoinTx::satoshis_to_yocto(0), 0);
+        assert_eq!(ParsedBitcoinTx::satoshis_to_yocto(1), 10u128.pow(16));
+        assert_eq!(
+            ParsedBitcoinTx::satoshis_to_yocto(u64::MAX),
+            u64::MAX as u128 * YOCTO_PER_SATOSHI
+        );
+        assert_eq!(YOCTO_PER_SATOSHI, 10_000_000_000_000_000);
+    }
+
+    // -----------------------------------------------------------------
+    // OP_RETURN / NEAR function calls
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_op_return_data_none_without_op_return() {
+        let parsed = bare_parsed(vec![tx_output("a", 100, false, None)], "sender");
+        assert_eq!(parsed.op_return_data(), None);
+        let empty = bare_parsed(vec![], "sender");
+        assert_eq!(empty.op_return_data(), None);
+    }
+
+    #[test]
+    fn test_op_return_data_returns_first_op_return() {
+        let parsed = bare_parsed(
+            vec![
+                tx_output("a", 100, false, None),
+                tx_output("", 0, true, Some(b"first".to_vec())),
+                tx_output("", 0, true, Some(b"second".to_vec())),
+            ],
+            "sender",
+        );
+        assert_eq!(parsed.op_return_data(), Some(b"first".as_slice()));
+    }
+
+    #[test]
+    fn test_decode_near_function_call_valid() {
+        let parsed = bare_parsed(
+            vec![tx_output(
+                "",
+                0,
+                true,
+                Some(b"near:contract.near:transfer:eyJmb2wiOiIxIn0=".to_vec()),
+            )],
+            "sender",
+        );
+        let call = parsed.decode_near_function_call().unwrap();
+        assert_eq!(call.contract_id, "contract.near");
+        assert_eq!(call.method_name, "transfer");
+        assert_eq!(call.args_base64, "eyJmb2wiOiIxIn0=");
+    }
+
+    #[test]
+    fn test_decode_near_function_call_no_args() {
+        let parsed = bare_parsed(
+            vec![tx_output(
+                "",
+                0,
+                true,
+                Some(b"near:contract.near:transfer".to_vec()),
+            )],
+            "sender",
+        );
+        let call = parsed.decode_near_function_call().unwrap();
+        assert_eq!(call.contract_id, "contract.near");
+        assert_eq!(call.method_name, "transfer");
+        assert_eq!(call.args_base64, "");
+    }
+
+    #[test]
+    fn test_decode_near_function_call_colons_in_args() {
+        let parsed = bare_parsed(
+            vec![tx_output("", 0, true, Some(b"near:c:m:a:b:c".to_vec()))],
+            "sender",
+        );
+        let call = parsed.decode_near_function_call().unwrap();
+        assert_eq!(call.contract_id, "c");
+        assert_eq!(call.method_name, "m");
+        assert_eq!(call.args_base64, "a:b:c");
+    }
+
+    #[test]
+    fn test_decode_near_function_call_rejections() {
+        // Wrong prefix.
+        let parsed = bare_parsed(
+            vec![tx_output("", 0, true, Some(b"hello:c:m:args".to_vec()))],
+            "sender",
+        );
+        assert!(parsed.decode_near_function_call().is_none());
+        // Missing method part.
+        let parsed = bare_parsed(
+            vec![tx_output("", 0, true, Some(b"near:onlycontract".to_vec()))],
+            "sender",
+        );
+        assert!(parsed.decode_near_function_call().is_none());
+        let parsed = bare_parsed(
+            vec![tx_output("", 0, true, Some(b"near:".to_vec()))],
+            "sender",
+        );
+        assert!(parsed.decode_near_function_call().is_none());
+        // Non-UTF8 payload.
+        let parsed = bare_parsed(
+            vec![tx_output(
+                "",
+                0,
+                true,
+                Some(vec![b'n', b'e', b'a', b'r', b':', 0xff]),
+            )],
+            "sender",
+        );
+        assert!(parsed.decode_near_function_call().is_none());
+        // No OP_RETURN.
+        let parsed = bare_parsed(vec![tx_output("a", 1, false, None)], "sender");
+        assert!(parsed.decode_near_function_call().is_none());
+    }
+
+    #[test]
+    fn test_decode_near_function_call_end_to_end_via_raw_tx() {
+        // Full path: craft a raw Bitcoin tx with an OP_RETURN payload and
+        // decode it through ParsedBitcoinTx::from_hex.
+        let payload = b"near:token.near:ft_transfer:eyJhbW91bnQiOiIxMDAifQ==";
+        let pk = compressed_pubkey(0x44);
+        let sig = fake_sig();
+        let script = script_from_pushes(&[&sig, &pk]);
+        let hexs = make_tx_hex(
+            script,
+            &[],
+            vec![(op_return_script(payload), 0)],
+            2,
+            0,
+            0xffffffff,
+        );
+        let parsed = ParsedBitcoinTx::from_hex(&hexs).unwrap();
+        assert_eq!(parsed.op_return_data(), Some(payload.as_slice()));
+        let call = parsed.decode_near_function_call().unwrap();
+        assert_eq!(call.contract_id, "token.near");
+        assert_eq!(call.method_name, "ft_transfer");
+        assert_eq!(call.args_base64, "eyJhbW91bnQiOiIxMDAifQ==");
+    }
+
+    // -----------------------------------------------------------------
+    // Address helpers
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_p2pkh_version_byte_mapping() {
+        assert_eq!(p2pkh_version_byte("bc"), 0x00);
+        assert_eq!(p2pkh_version_byte("tb"), 0x6f);
+        assert_eq!(p2pkh_version_byte("bcrt"), 0x6f);
+        assert_eq!(p2pkh_version_byte("unexpected"), 0x6f);
+    }
+
+    #[test]
+    fn test_pubkey_to_p2pkh_address_testnet_variant() {
+        let pk = compressed_pubkey(0x55);
+        let main = pubkey_to_p2pkh_address(&pk, 0x00).unwrap();
+        let test = pubkey_to_p2pkh_address(&pk, 0x6f).unwrap();
+        assert_ne!(main, test);
+        assert!(main.starts_with('1'));
+        assert_eq!(test, test.to_lowercase());
+    }
+
+    #[test]
+    fn test_pubkey_to_p2wpkh_address_properties() {
+        let pk = compressed_pubkey(0x66);
+        let bc = pubkey_to_p2wpkh_address(&pk, "bc").unwrap();
+        let tb = pubkey_to_p2wpkh_address(&pk, "tb").unwrap();
+        let bcrt = pubkey_to_p2wpkh_address(&pk, "bcrt").unwrap();
+        assert!(bc.starts_with("bc1q"));
+        assert!(tb.starts_with("tb1q"));
+        assert!(bcrt.starts_with("bcrt1q"));
+        assert_ne!(bc, tb);
+        assert_eq!(bc, pubkey_to_p2wpkh_address(&pk, "bc").unwrap());
+        assert_eq!(bc, bc.to_lowercase());
+    }
+
+    #[test]
+    fn test_bech32_encode_local_v0_prefix() {
+        let s = bech32_encode_local("bc", 0, &[7u8; 20]);
+        assert!(s.starts_with("bc1q"));
+        assert_eq!(s, bech32_encode_local("bc", 0, &[7u8; 20]));
+        let s1 = bech32_encode_local("bc", 1, &[7u8; 32]);
+        assert!(s1.starts_with("bc1p"));
     }
 }

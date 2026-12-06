@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Infinity Architecture Overview — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>architecture-overview.html</span> &nbsp;·&nbsp; <a href="architecture-overview.md">View source .md</a></nav>
+    <article class="md">
+<h1>Bitcoin Infinity Architecture Overview</h1>
+<p>Bitcoin Infinity uses supported Bitcoin addresses as account IDs in a nearcore-based proof-of-stake runtime.</p>
+<h2>Design Goals</h2>
+<ul>
+<li>Keep Bitcoin address/key UX intact.</li>
+<li>Measure transaction inclusion under defined workloads and document finality separately.</li>
+<li>Target a lifetime supply limit of 21 million BIT.</li>
+<li>Expose Bitcoin Core-compatible RPC surfaces for existing wallet workflows.</li>
+</ul>
+<h2>System Components</h2>
+<ul>
+<li><code>bitinfinity-btcrpc</code>: JSON-RPC adapter that accepts Bitcoin Core-style methods and translates to chain-native behavior.</li>
+<li><code>bitinfinity-neard</code>: CLI wrapper that initializes and starts the forked node binary.</li>
+<li><code>bitinfinity-tools</code>: genesis generation, UTXO snapshot processing, key tooling, and CSV import of heuristically attributed Patoshi addresses.</li>
+<li><code>near-account-id</code> (fork): account validation layer extended to accept Bitcoin address formats.</li>
+<li><code>nearcore</code> (fork): consensus/runtime base with Bitcoin-compatible account and signature behavior.</li>
+</ul>
+<h2>Data Flow</h2>
+<ol>
+<li>Wallet sends Bitcoin-style RPC request to <code>bitinfinity-btcrpc</code>.</li>
+<li>RPC adapter validates parameters and wallet state.</li>
+<li>Adapter maps request to chain-native transaction or state query.</li>
+<li>Runtime verifies signatures and address/account ownership.</li>
+<li>Transaction executes under PoS finality.</li>
+<li>Adapter returns Bitcoin-compatible response shape to caller.</li>
+</ol>
+<h2>Account Model</h2>
+<p>Bitcoin Infinity supports Bitcoin address formats as account identifiers:</p>
+<ul>
+<li>P2PKH (<code>1...</code>)</li>
+<li>P2SH (<code>3...</code>)</li>
+<li>P2WPKH (<code>bc1q...</code>)</li>
+<li>P2WSH (<code>bc1q...</code> script hash variants)</li>
+<li>P2TR (<code>bc1p...</code>)</li>
+</ul>
+<p>The account-ID parser can recognize script-hash and Taproot addresses. The original-owner proof checks canonical mainnet P2PKH and P2WPKH addresses by deriving them from a public key.</p>
+<h2>Signature Model</h2>
+<ul>
+<li>Classical Bitcoin-address ownership uses secp256k1. Protocol v90 adds opt-in ML-DSA-65 signatures alongside secp256k1 for eligible accounts.</li>
+<li>Runtime paths recover/verify key material against Bitcoin-form account identifiers.</li>
+<li>Wallet-facing signing flows are exposed through adapted Bitcoin RPC methods.</li>
+</ul>
+<h2>Supply and Emission</h2>
+<ul>
+<li>Hard cap target remains 21,000,000 BIT equivalent.</li>
+<li>Epoch reward calculations use the configured inflation rate, total supply, and epoch duration.</li>
+<li>The Patoshi genesis fix preserves each tagged address and its snapshot-derived BIT allocation. The runtime design applies a per-account floor while locked.</li>
+</ul>
+<p>See <a href="tokenomics-and-governance.html">Tokenomics and Governance</a> for details.</p>
+<h2>Protocol Limits</h2>
+<p>Parameters for the checked-in protocol 88 testnet fixture include:</p>
+<ul>
+<li>Gas limit per chunk: 1,000 Tgas</li>
+<li>Max transaction size: 1.5 MiB</li>
+<li>Max contract size: 4 MiB</li>
+<li>Max actions per receipt: 100</li>
+<li>Epoch length: 500 blocks (testnet)</li>
+<li>Transaction validity: 100 blocks</li>
+</ul>
+<p>Full parameter tables: <a href="protocol-limits.html">Protocol Limits</a></p>
+<h2>Compatibility Boundaries</h2>
+<p>Bitcoin Infinity intentionally adapts or stubs some Bitcoin Core semantics due to architecture differences.</p>
+<ul>
+<li>For method status: <a href="rpc-compatibility-matrix.html">RPC Compatibility Matrix</a></li>
+<li>For code mapping and operational behavior: <a href="rpc-error-codes.html">RPC Error Codes</a></li>
+</ul>
+<h2>Operational Observability</h2>
+<p>Operational confidence is enforced through:</p>
+<ul>
+<li>unit/integration tests</li>
+<li>strict clippy/fmt checks</li>
+<li>fuzzing (CI smoke + nightly long runs)</li>
+<li>benchmark-runner dry-run checks and full methodology profiles</li>
+</ul>
+<p>See <a href="local-dev-and-testing.html">Local Development and Testing</a> and <a href="benchmark-methodology.html">TPS Benchmark Methodology</a>.</p>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

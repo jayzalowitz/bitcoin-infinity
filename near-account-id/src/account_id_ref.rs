@@ -1104,4 +1104,168 @@ mod bitcoin_tests {
             .unwrap();
         assert!(id.get_account_type() == AccountType::EthImplicitAccount);
     }
+
+    #[test]
+    fn test_is_implicit_all_variants() {
+        assert!(AccountType::NearImplicitAccount.is_implicit());
+        assert!(AccountType::EthImplicitAccount.is_implicit());
+        assert!(AccountType::NearDeterministicAccount.is_implicit());
+        assert!(AccountType::UniversalAccount.is_implicit());
+        assert!(AccountType::BtcImplicitAccount.is_implicit());
+        assert!(!AccountType::NamedAccount.is_implicit());
+    }
+
+    #[test]
+    fn test_as_bytes_len_display_and_from() {
+        let r = AccountIdRef::new("alice.near").unwrap();
+        assert_eq!(r.as_bytes(), "alice.near".as_bytes());
+        assert_eq!(r.len(), 10);
+        assert_eq!(format!("{r}"), "alice.near");
+
+        let as_str: &str = <AccountIdRef as AsRef<str>>::as_ref(r);
+        assert_eq!(as_str, "alice.near");
+
+        let owned: AccountId = AccountId::from(r);
+        assert_eq!(owned.as_str(), "alice.near");
+
+        let back: &AccountIdRef = "alice.near".try_into().unwrap();
+        assert_eq!(back.as_str(), "alice.near");
+    }
+
+    #[test]
+    fn test_sub_account_and_parent() {
+        let parent = AccountIdRef::new("near").unwrap();
+        let child = parent.sub_account("alice").unwrap();
+        assert_eq!(child.as_str(), "alice.near");
+        assert!(child.is_sub_account_of(parent));
+
+        let child2 = AccountIdRef::new("alice.near").unwrap();
+        assert_eq!(child2.parent().unwrap().as_str(), "near");
+        assert!(AccountIdRef::new("near").unwrap().parent().is_none());
+
+        assert_eq!(child2.get_parent_account_id().unwrap().as_str(), "near");
+        assert!(
+            AccountIdRef::new("near")
+                .unwrap()
+                .get_parent_account_id()
+                .is_none()
+        );
+
+        let long_name = "a".repeat(61);
+        assert!(parent.sub_account(long_name).is_err());
+    }
+
+    #[test]
+    fn test_eq_ord_combinations_ref() {
+        let r: &AccountIdRef = AccountIdRef::new("alice.near").unwrap();
+        let other_r: &AccountIdRef = AccountIdRef::new("bob.near").unwrap();
+        let s_owned = String::from("alice.near");
+        let s_other = String::from("bob.near");
+        let t: &str = "alice.near";
+        let t_other: &str = "bob.near";
+
+        assert!(<String as PartialEq<AccountIdRef>>::eq(&s_owned, r));
+        assert!(!<String as PartialEq<AccountIdRef>>::eq(&s_owned, other_r));
+        assert!(<AccountIdRef as PartialEq<String>>::eq(r, &s_owned));
+        assert!(!<AccountIdRef as PartialEq<String>>::eq(r, &s_other));
+        assert!(<str as PartialEq<AccountIdRef>>::eq(t, r));
+        assert!(!<str as PartialEq<AccountIdRef>>::eq(t, other_r));
+        assert!(<AccountIdRef as PartialEq<str>>::eq(r, t));
+        assert!(!<AccountIdRef as PartialEq<str>>::eq(r, t_other));
+        assert!(<&str as PartialEq<AccountIdRef>>::eq(&t, r));
+        assert!(!<&str as PartialEq<AccountIdRef>>::eq(&t, other_r));
+        assert!(<AccountIdRef as PartialEq<&str>>::eq(r, &t));
+        assert!(!<AccountIdRef as PartialEq<&str>>::eq(r, &t_other));
+        assert!(<str as PartialEq<&AccountIdRef>>::eq(t, &r));
+        assert!(!<str as PartialEq<&AccountIdRef>>::eq(t, &other_r));
+        assert!(<&AccountIdRef as PartialEq<str>>::eq(&r, t));
+        assert!(!<&AccountIdRef as PartialEq<str>>::eq(&r, t_other));
+        assert!(<String as PartialEq<&AccountIdRef>>::eq(&s_owned, &r));
+        assert!(!<String as PartialEq<&AccountIdRef>>::eq(
+            &s_owned, &other_r
+        ));
+        assert!(<&AccountIdRef as PartialEq<String>>::eq(&r, &s_owned));
+        assert!(!<&AccountIdRef as PartialEq<String>>::eq(&r, &s_other));
+
+        assert_eq!(
+            <String as PartialOrd<AccountIdRef>>::partial_cmp(&s_owned, r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <String as PartialOrd<AccountIdRef>>::partial_cmp(&s_owned, other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<String>>::partial_cmp(r, &s_owned),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<String>>::partial_cmp(r, &s_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <str as PartialOrd<AccountIdRef>>::partial_cmp(t, r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <str as PartialOrd<AccountIdRef>>::partial_cmp(t, other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<str>>::partial_cmp(r, t),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<str>>::partial_cmp(r, t_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <&str as PartialOrd<AccountIdRef>>::partial_cmp(&t, r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <&str as PartialOrd<AccountIdRef>>::partial_cmp(&t, other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<&str>>::partial_cmp(r, &t),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <AccountIdRef as PartialOrd<&str>>::partial_cmp(r, &t_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <str as PartialOrd<&AccountIdRef>>::partial_cmp(t, &r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <str as PartialOrd<&AccountIdRef>>::partial_cmp(t, &other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<str>>::partial_cmp(&r, t),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<str>>::partial_cmp(&r, t_other),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <String as PartialOrd<&AccountIdRef>>::partial_cmp(&s_owned, &r),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <String as PartialOrd<&AccountIdRef>>::partial_cmp(&s_owned, &other_r),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<String>>::partial_cmp(&r, &s_owned),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            <&AccountIdRef as PartialOrd<String>>::partial_cmp(&r, &s_other),
+            Some(std::cmp::Ordering::Less)
+        );
+    }
 }

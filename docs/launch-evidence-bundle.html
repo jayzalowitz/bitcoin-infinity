@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Launch Evidence Bundle — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>launch-evidence-bundle.html</span> &nbsp;·&nbsp; <a href="launch-evidence-bundle.md">View source .md</a></nav>
+    <article class="md">
+<h1>Launch Evidence Bundle</h1>
+<p>This guide documents how to generate a reproducible launch-evidence bundle for a specific commit.</p>
+<h2>Purpose</h2>
+<p>The bundle is designed to support launch rehearsal and go/no-go review by capturing:</p>
+<ol>
+<li>exact git commit/branch and worktree state</li>
+<li>readiness gate execution result and logs</li>
+<li>checksummed snapshots of launch-critical docs and workflows</li>
+</ol>
+<h2>Generate a Bundle</h2>
+<pre><code class="language-bash"># Full bundle with full readiness gate
+./scripts/launch/generate_evidence_bundle.sh --mode full
+
+# Faster bundle for iteration
+./scripts/launch/generate_evidence_bundle.sh --mode smoke
+
+# Include fuzz smoke in readiness gate execution
+./scripts/launch/generate_evidence_bundle.sh --mode full --include-fuzz
+
+# Enforce nightly fuzz 7-day health gate in readiness execution
+./scripts/launch/generate_evidence_bundle.sh --mode full --check-nightly-fuzz-health
+
+# Enforce nightly fuzz health gate with explicit criteria
+./scripts/launch/generate_evidence_bundle.sh --mode full --check-nightly-fuzz-health --nightly-fuzz-branch main --nightly-fuzz-workflow &quot;Nightly Fuzz&quot; --nightly-fuzz-window-days 7 --nightly-fuzz-min-runs 1 --nightly-fuzz-max-runs 200
+
+# Evaluate only fuzz jobs in a broader workflow
+./scripts/launch/generate_evidence_bundle.sh --mode full --check-nightly-fuzz-health --nightly-fuzz-workflow CI --nightly-fuzz-job-pattern &quot;Fuzz&quot;
+
+# Enforce gate #10 snapshot reconciliation during readiness execution
+./scripts/launch/generate_evidence_bundle.sh --mode full --check-snapshot-supply --snapshot-genesis /path/to/genesis.json --snapshot-txoutsetinfo /path/to/gettxoutsetinfo.json --snapshot-tolerance-sats 1 --snapshot-json-out /tmp/snapshot-supply-check.json
+
+# Optional: run readiness from a custom Cargo target directory
+./scripts/launch/generate_evidence_bundle.sh --mode smoke --cargo-target-dir /tmp/bitinfinity-cargo-target
+</code></pre>
+<p>Output is written under:</p>
+<pre><code class="language-text">artifacts/launch-readiness/&lt;timestamp&gt;-&lt;shortsha&gt;/
+</code></pre>
+<p>The script fails on a dirty worktree by default so signoff artifacts always map to a committed state.
+It executes readiness checks with checklist parsing disabled internally, then runs checklist validation once to emit both text and JSON reports.
+Local runs default to <code>.context/cargo-target</code> for Cargo outputs (CI keeps <code>target/</code>); override with <code>--cargo-target-dir</code> when needed.
+Checklist validation also enforces that any gate marked <code>done</code> includes Owner, Evidence, and Completed date fields.
+Checklist validation also enforces that <code>done</code> Evidence entries resolve to repository paths or <code>http(s)</code> URLs.
+Checklist validation also enforces signoff-field formats (including commit SHA resolving in-repo, genesis hash, decision value, and UTC timestamps) before <code>--require-go</code> can pass.
+Checklist validation also fails contradictory signoff state when final decision is <code>GO</code> but unresolved gate/signoff requirements remain.
+Strict checklist totals (including <code>inconsistent_go_decision</code>) are embedded in both <code>metadata.json</code> and <code>SUMMARY.md</code>.</p>
+<h2>Bundle Contents</h2>
+<ul>
+<li><code>metadata.json</code>: machine-readable run metadata (commit, branch, toolchain, gate status, and checklist strict totals).</li>
+<li><code>SUMMARY.md</code>: human-readable summary for release review, including checklist strict totals.</li>
+<li><code>readiness-gate.log</code>: full readiness gate output (unless <code>--skip-gate</code> is used).</li>
+<li><code>go-no-go-checklist-report.txt</code>: parsed checklist status report (and strict-go failure details when enabled).</li>
+<li><code>go-no-go-checklist-report.json</code>: machine-readable checklist summary for automation/reporting.</li>
+<li><code>SHA256SUMS.txt</code>: checksums for captured policy/workflow/script snapshots.</li>
+<li>launch-critical snapshots:<ul>
+<li><code>launch-readiness-gates.md</code></li>
+<li><code>technical-whitepaper.md</code></li>
+<li><code>communications-launch-plan.md</code></li>
+<li><code>blog-what-is-bitcoin-infinity.md</code></li>
+<li><code>blog-utxo-to-genesis-deep-dive.md</code></li>
+<li><code>blog-patoshi-balance-floor-explainer.md</code></li>
+<li><code>mainnet-go-no-go-checklist.md</code></li>
+<li><code>genesis-determinism-check.md</code></li>
+<li><code>snapshot-supply-reconciliation.md</code></li>
+<li><code>incident-communication-templates.md</code></li>
+<li><code>incident-launch-pack.md</code></li>
+<li><code>go-no-go-gate-update.md</code></li>
+<li><code>go-no-go-signoff-prefill.md</code></li>
+<li><code>external-gate-packet.md</code></li>
+<li><code>ci.yml</code></li>
+<li><code>nightly-fuzz.yml</code></li>
+<li><code>launch-evidence.yml</code></li>
+<li><code>launch-rehearsal.yml</code></li>
+<li><code>release-manifest.yml</code></li>
+<li><code>run_readiness_gate.sh</code></li>
+<li><code>check_go_no_go_checklist.sh</code></li>
+<li><code>check_nightly_fuzz_health.sh</code></li>
+<li><code>check_issue1_core_goals.sh</code></li>
+<li><code>check_genesis_determinism.sh</code></li>
+<li><code>check_snapshot_supply_reconciliation.sh</code></li>
+<li><code>generate_incident_launch_pack.sh</code></li>
+<li><code>generate_external_gate_packet.sh</code></li>
+<li><code>update_go_no_go_gate.sh</code></li>
+<li><code>prefill_go_no_go_signoff.sh</code></li>
+<li><code>run_launch_rehearsal.sh</code></li>
+<li><code>generate_release_manifest.sh</code></li>
+</ul>
+</li>
+<li>when <code>--check-snapshot-supply</code> is enabled:<ul>
+<li><code>snapshot-inputs.txt</code> (input paths + SHA256 hashes + tolerance)</li>
+<li><code>snapshot-gettxoutsetinfo.json</code> (captured <code>gettxoutsetinfo</code> input)</li>
+<li><code>snapshot-supply-check.json</code> (machine-readable reconciliation summary)</li>
+</ul>
+</li>
+</ul>
+<h2>Validate Go/No-Go Checklist</h2>
+<pre><code class="language-bash"># Parse and summarize checklist status
+./scripts/launch/check_go_no_go_checklist.sh
+
+# Enforce GO criteria (all gates done + signoff populated)
+./scripts/launch/check_go_no_go_checklist.sh --require-go
+
+# Validate expected checklist structure (default is 16 gates)
+./scripts/launch/check_go_no_go_checklist.sh --expected-gates 16
+</code></pre>
+<h2>Optional Modes</h2>
+<pre><code class="language-bash"># Snapshot metadata/docs without running readiness gate
+./scripts/launch/generate_evidence_bundle.sh --skip-gate
+
+# Write bundle to custom root directory
+./scripts/launch/generate_evidence_bundle.sh --out-dir /tmp/launch-evidence
+
+# Allow dirty worktree for local drafting only (not for signoff evidence)
+./scripts/launch/generate_evidence_bundle.sh --allow-dirty
+
+# Enforce strict GO criteria from checklist
+./scripts/launch/generate_evidence_bundle.sh --require-go
+
+# Override nightly fuzz health branch target
+./scripts/launch/generate_evidence_bundle.sh --check-nightly-fuzz-health --nightly-fuzz-branch main
+
+# Override nightly fuzz workflow/window criteria
+./scripts/launch/generate_evidence_bundle.sh --check-nightly-fuzz-health --nightly-fuzz-workflow &quot;Nightly Fuzz&quot; --nightly-fuzz-window-days 14 --nightly-fuzz-min-runs 10 --nightly-fuzz-max-runs 500
+
+# Permit in-progress nightly runs during active maintenance windows
+./scripts/launch/generate_evidence_bundle.sh --check-nightly-fuzz-health --nightly-fuzz-allow-in-progress
+
+# Treat cancelled nightly runs/jobs as failures
+./scripts/launch/generate_evidence_bundle.sh --check-nightly-fuzz-health --nightly-fuzz-fail-on-cancelled
+
+# Enforce gate #10 snapshot reconciliation with explicit input files
+./scripts/launch/generate_evidence_bundle.sh --check-snapshot-supply --snapshot-genesis /path/to/genesis.json --snapshot-txoutsetinfo /path/to/gettxoutsetinfo.json --snapshot-tolerance-sats 1
+
+# Skip Issue #1 target suites for quick local iteration (not for signoff evidence)
+./scripts/launch/generate_evidence_bundle.sh --skip-issue1-goal-checks
+</code></pre>
+<p>Use <code>--skip-gate</code> only for documentation snapshots, not for launch signoff evidence.
+For full end-to-end orchestration with a rehearsal summary wrapper, use <code>./scripts/launch/run_launch_rehearsal.sh</code>.
+For release binary checksum records, generate a separate artifact manifest via <code>./scripts/launch/generate_release_manifest.sh</code>.</p>
+<h2>Generate in GitHub Actions</h2>
+<p>Use workflow <code>.github/workflows/launch-evidence.yml</code> via manual dispatch:</p>
+<ol>
+<li>choose <code>mode</code> (<code>smoke</code> or <code>full</code>)</li>
+<li>optionally set <code>include_fuzz=true</code></li>
+<li>optionally set <code>check_nightly_fuzz_health=true</code> and tune:
+<code>nightly_fuzz_branch</code>, <code>nightly_fuzz_workflow</code>, <code>nightly_fuzz_window_days</code>, <code>nightly_fuzz_min_runs</code>, <code>nightly_fuzz_max_runs</code>, <code>nightly_fuzz_job_pattern</code>, <code>nightly_fuzz_allow_in_progress</code>, <code>nightly_fuzz_fail_on_cancelled</code></li>
+<li>optionally set <code>skip_issue1_goal_checks=true</code> only for fast iteration runs</li>
+<li>optionally set <code>cargo_target_dir</code> to override Cargo build output path (default CI behavior remains <code>target/</code>)</li>
+<li>set <code>require_go=true</code> for final signoff runs (will fail until checklist is fully complete)</li>
+<li>download the uploaded <code>launch-evidence-*</code> artifact for signoff records</li>
+</ol>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

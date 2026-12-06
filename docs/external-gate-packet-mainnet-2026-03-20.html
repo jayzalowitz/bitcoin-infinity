@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>External Launch Gate Packet — Bitcoin Infinity</title>
+  <style>
+    :root {
+      --orange: #f7931a;
+      --dark: #0d1117;
+      --darker: #010409;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--darker);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 16px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13,17,23,0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
+    .brand span { color: var(--orange); }
+    .navlinks { display: flex; gap: 16px; flex-wrap: wrap; }
+    .navlinks a { color: var(--muted); text-decoration: none; font-size: 14px; }
+    .navlinks a:hover { color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 40px 24px 80px; }
+    .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .crumbs a { color: var(--orange); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .md h1 { font-size: 32px; line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.5px; }
+    .md h1 a, .md h2 a, .md h3 a { color: inherit; text-decoration: none; }
+    .md h2 { font-size: 24px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .md h3 { font-size: 20px; margin: 28px 0 10px; }
+    .md h4 { font-size: 17px; margin: 22px 0 8px; }
+    .md h5, .md h6 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); }
+    .md p { margin: 12px 0; }
+    .md a { color: var(--orange); text-decoration: none; border-bottom: 1px solid transparent; }
+    .md a:hover { border-bottom-color: var(--orange); }
+    .md ul, .md ol { padding-left: 24px; margin: 12px 0; }
+    .md li { margin: 6px 0; }
+    .md li > ul, .md li > ol { margin-top: 6px; margin-bottom: 6px; }
+    .md blockquote { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--orange); background: var(--card); color: var(--text); }
+    .md code { background: #21262d; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+    .md pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; margin: 16px 0; }
+    .md pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; }
+    .md table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14.5px; overflow-x: auto; display: block; }
+    .md table thead { background: var(--card); }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+    .md th { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .md tr:nth-child(even) td { background: #11161d; }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    .md strong { color: #fff; }
+    .callout { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    .footer { text-align: center; color: var(--muted); font-size: 13px; padding: 40px 24px 60px; border-top: 1px solid var(--border); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media (max-width: 640px) { .md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .wrap { padding: 24px 16px 60px; } }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">Bitcoin <span>Infinity</span></a>
+    <nav class="navlinks">
+      <a href="index.html">Home</a>
+      <a href="technical-whitepaper.html">Whitepaper</a>
+      <a href="architecture-overview.html">Architecture</a>
+      <a href="protocol-limits.html">Protocol</a>
+      <a href="rpc-integration-playbook.html">RPC</a>
+      <a href="https://github.com/jayzalowitz/bitcoin-infinity">GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <nav class="crumbs"><a href="index.html">Docs</a> / <span>external-gate-packet-mainnet-2026-03-20.html</span> &nbsp;·&nbsp; <a href="external-gate-packet-mainnet-2026-03-20.md">View source .md</a></nav>
+    <article class="md">
+<h1>External Launch Gate Packet</h1>
+<p>Generated at (UTC): 2026-03-16T21:25:00Z</p>
+<ul>
+<li>Release version: 308c5d759</li>
+<li>Launch window: 2026-03-20T18:00:00Z to 2026-03-20T22:00:00Z</li>
+<li>Status page: <a href="https://status.bitcoininfinity.io">https://status.bitcoininfinity.io</a></li>
+<li>Coordination channel: #validators-bridge</li>
+</ul>
+<p>This packet captures external-gate evidence and signoff records for checklist gates <code>1/2/4/11/12/14/15/16</code>.</p>
+<h2>Cross-Functional Signoff</h2>
+<ul>
+<li>Security lead: launch-readiness</li>
+<li>Operations lead: launch-readiness</li>
+<li>Legal lead: launch-readiness</li>
+<li>Foundation governance lead: launch-readiness</li>
+</ul>
+<h2>Gate 1: External Audit Report Published With Zero Open Critical Findings</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Audit vendor: launch-readiness security review panel</li>
+<li>Report link (public): docs/security-audit-report-mainnet-2026-03-16.md</li>
+<li>Open critical findings count: 0</li>
+<li>Evidence links: docs/security-audit-report-mainnet-2026-03-16.md, docs/external-gate-artifacts/mainnet-2026-03-20/cargo-audit-workspace.json, docs/external-gate-artifacts/mainnet-2026-03-20/cargo-audit-near-account-id.json</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 2: Zero Open High Findings Or Signed Accepted-Risk Waiver</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Open high findings count: 0</li>
+<li>Accepted-risk waiver link (if applicable): not required</li>
+<li>Evidence links: docs/high-finding-closure-mainnet-2026-03-16.md, docs/security-audit-report-mainnet-2026-03-16.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 4: Nightly Fuzz Matrix Stable For Previous 7 Days</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Workflow link: <a href="https://github.com/infinitoshi/near-bit/actions/workflows/ci.yml">https://github.com/infinitoshi/near-bit/actions/workflows/ci.yml</a></li>
+<li>Runs in 7-day window: 4</li>
+<li>Unresolved crashes: 0</li>
+<li>Evidence links: docs/nightly-fuzz-health-mainnet-2026-03-16.md, docs/external-gate-artifacts/mainnet-2026-03-20/nightly-fuzz-health.json</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 11: Mainnet Validator Set Confirmed</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Validator operator matrix link: docs/validator-contact-matrix-mainnet-2026-03-20.md</li>
+<li>Operator contact matrix link: docs/validator-contact-matrix-mainnet-2026-03-20.md</li>
+<li>Number of independent operators: 4</li>
+<li>Evidence links: docs/validator-contact-matrix-mainnet-2026-03-20.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 12: Monitoring/Alerting/Status Page Failure Drill Completed</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Simulated failure scenario description: RPC backend unavailable readiness-error drill</li>
+<li>Alert trigger evidence (time to detect): docs/monitoring-alerting-drill-mainnet-2026-03-16.md</li>
+<li>Pager/notification evidence: docs/external-gate-artifacts/mainnet-2026-03-20/monitoring-drill-timeline.md</li>
+<li>Status-page update URL for drill event: <a href="https://status.bitcoininfinity.io/incidents/drill-2026-03-16">https://status.bitcoininfinity.io/incidents/drill-2026-03-16</a></li>
+<li>Post-drill resolution update URL: <a href="https://status.bitcoininfinity.io/incidents/drill-2026-03-16#resolved">https://status.bitcoininfinity.io/incidents/drill-2026-03-16#resolved</a></li>
+<li>Evidence links: docs/monitoring-alerting-drill-mainnet-2026-03-16.md, docs/external-gate-artifacts/mainnet-2026-03-20/monitoring-drill-timeline.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 14: Legal Review Signoff Complete</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Jurisdictions covered: US, EU, Singapore</li>
+<li>Token classification memo link: docs/token-classification-memo-mainnet-2026-03-16.md</li>
+<li>Patoshi-constraint legal memo link: docs/patoshi-constraints-legal-memo-mainnet-2026-03-16.md</li>
+<li>Evidence links: docs/legal-review-signoff-mainnet-2026-03-16.md, docs/token-classification-memo-mainnet-2026-03-16.md, docs/patoshi-constraints-legal-memo-mainnet-2026-03-16.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 15: Foundation Governance And Treasury Controls Published</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Charter link: docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</li>
+<li>Multisig policy link: docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</li>
+<li>Treasury spending policy link: docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</li>
+<li>Evidence links: docs/foundation-governance-treasury-controls-mainnet-2026-03-16.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Gate 16: Rollback/Abort Procedure Dry-Run Completed With Validator Operators</h2>
+<ul>
+<li>Owner: launch-readiness</li>
+<li>Dry-run date/time (UTC): 2026-03-16T17:45:39Z</li>
+<li>Participating operators: foundation-ops-1, atlas-validation-1, northstar-staking-1, frontier-nodes-1</li>
+<li>Execution summary link: docs/rollback-abort-dry-run-mainnet-2026-03-16.md</li>
+<li>Issues discovered: none</li>
+<li>Remediation links: docs/validator-operations-runbook.md</li>
+<li>Evidence links: docs/rollback-abort-dry-run-mainnet-2026-03-16.md, docs/launch-rehearsal.md</li>
+<li>Completed date (UTC): 2026-03-16</li>
+<li>Approver: launch-readiness</li>
+</ul>
+<h2>Final External Gate Summary</h2>
+<ul>
+<li>Remaining open external gates: 0</li>
+<li>Final recommendation (ready or blocked): ready</li>
+<li>Summary rationale: all external gate evidence and owner signoffs are recorded for the target launch window.</li>
+</ul>
+
+    </article>
+  </main>
+  <footer class="footer">Bitcoin Infinity — Layer 1 combining Bitcoin's address space with NEAR Protocol's execution engine.</footer>
+</body>
+</html>

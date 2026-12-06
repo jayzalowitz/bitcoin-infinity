@@ -118,7 +118,7 @@ impl UniversalAccountId {
     /// Decodes the 32-byte hash represented by this universal account ID.
     pub fn hash(&self) -> [u8; UNIVERSAL_HASH_LEN] {
         CanonicalUniversalBody::parse(self.as_str())
-            .unwrap_or_else(|_| unreachable!("UniversalAccountId must remain canonical"))
+            .expect("UniversalAccountId must remain canonical")
             .into_hash()
     }
 
@@ -149,9 +149,11 @@ impl FromStr for UniversalAccountId {
 
     fn from_str(account_id: &str) -> Result<Self, Self::Err> {
         CanonicalUniversalBody::parse(account_id)?;
-        Ok(Self(account_id.parse().unwrap_or_else(|_| {
-            unreachable!("canonical universal ID is a valid account ID")
-        })))
+        Ok(Self(
+            account_id
+                .parse()
+                .expect("canonical universal ID is a valid account ID"),
+        ))
     }
 }
 
@@ -232,7 +234,7 @@ impl CrockfordSymbol {
             let symbol = account_id[index..]
                 .chars()
                 .next()
-                .unwrap_or_else(|| unreachable!("symbol index must be in bounds"));
+                .expect("symbol index must be in bounds");
             return Err(ParseUniversalAccountIdError::InvalidSymbol { index, symbol });
         }
         Ok(Self(value))
@@ -291,7 +293,7 @@ impl CanonicalUniversalBody {
 
         let body: &[u8; DATA_SYMBOLS] = account_id.as_bytes()[UniversalAccountId::PREFIX.len()..]
             .try_into()
-            .unwrap_or_else(|_| unreachable!("universal account body has a fixed length"));
+            .expect("universal account body has a fixed length");
         let mut head = [CrockfordSymbol::ZERO; FULL_SYMBOLS];
         for (offset, slot) in head.iter_mut().enumerate() {
             let index = UniversalAccountId::PREFIX.len() + offset;
@@ -311,7 +313,7 @@ impl CanonicalUniversalBody {
         let mut head = [CrockfordSymbol::ZERO; FULL_SYMBOLS];
         head.copy_from_slice(&symbols[..FULL_SYMBOLS]);
         let tail = FinalHashBit::try_from(symbols[FULL_SYMBOLS])
-            .unwrap_or_else(|_| unreachable!("base32 encoder must emit zero padding"));
+            .expect("base32 encoder must emit zero padding");
         Self { head, tail }
     }
 
@@ -330,7 +332,7 @@ impl CanonicalUniversalBody {
         }
         account_id
             .parse()
-            .unwrap_or_else(|_| unreachable!("canonical universal ID is a valid account ID"))
+            .expect("canonical universal ID is a valid account ID")
     }
 
     fn into_hash(self) -> [u8; UNIVERSAL_HASH_LEN] {
@@ -548,16 +550,25 @@ mod tests {
         }
     }
 
+    fn check_universal_round_trip(input: &[u8]) {
+        if let Ok(input) = std::str::from_utf8(input) {
+            if let Ok(account_id) = input.parse::<UniversalAccountId>() {
+                assert_eq!(account_id.as_str(), input);
+                assert_eq!(UniversalAccountId::from_hash(account_id.hash()), account_id);
+            }
+        }
+    }
+
     #[test]
     fn parser_round_trip_fuzz() {
-        bolero::check!().for_each(|input: &[u8]| {
-            if let Ok(input) = std::str::from_utf8(input) {
-                if let Ok(account_id) = input.parse::<UniversalAccountId>() {
-                    assert_eq!(account_id.as_str(), input);
-                    assert_eq!(UniversalAccountId::from_hash(account_id.hash()), account_id);
-                }
-            }
-        });
+        bolero::check!().for_each(|input: &[u8]| check_universal_round_trip(input));
+    }
+
+    #[test]
+    fn parser_round_trip_deterministic() {
+        check_universal_round_trip(b"");
+        check_universal_round_trip(b"0u0000000000000000000000000000000000000000000000000000");
+        check_universal_round_trip(b"not a universal account id");
     }
 
     #[test]
@@ -599,6 +610,15 @@ mod tests {
         assert_eq!(
             non_canonical.parse::<UniversalAccountId>(),
             Err(ParseUniversalAccountIdError::NonCanonicalEncoding)
+        );
+
+        let invalid_tail = format!("0u{}i", "0".repeat(FULL_SYMBOLS));
+        assert_eq!(
+            invalid_tail.parse::<UniversalAccountId>(),
+            Err(ParseUniversalAccountIdError::InvalidSymbol {
+                index: UniversalAccountId::LEN - 1,
+                symbol: 'i',
+            })
         );
     }
 
@@ -642,5 +662,71 @@ mod tests {
     fn schemars_v0_8_describes_the_canonical_format() {
         let schema = serde_json::to_value(schemars_v0_8::schema_for!(UniversalAccountId)).unwrap();
         assert_eq!(schema["pattern"], "^0u[0-9a-hjkmnp-tv-z]{51}[0g]$");
+    }
+
+    #[test]
+    fn test_build_decode_table_at_runtime() {
+        let table = build_decode_table();
+        assert_eq!(table.len(), 256);
+        assert_eq!(table[b'0' as usize], 0);
+        assert_eq!(table[b'a' as usize], 10);
+        assert_eq!(table[b'g' as usize], 16);
+        assert_eq!(table[b'z' as usize], 31);
+        assert_eq!(table[b'i' as usize], INVALID_SYMBOL);
+        assert_eq!(table[b'0' as usize], DECODE[b'0' as usize]);
+    }
+
+    #[test]
+    fn test_parse_error_display_all_variants() {
+        let len_err: ParseUniversalAccountIdError =
+            "abc".parse::<UniversalAccountId>().unwrap_err();
+        assert_eq!(
+            len_err.to_string(),
+            "invalid universal account ID length: expected 54 bytes, got 3"
+        );
+
+        let wrong_prefix = format!("0s{}", "0".repeat(52));
+        let prefix_err = wrong_prefix.parse::<UniversalAccountId>().unwrap_err();
+        assert_eq!(
+            prefix_err.to_string(),
+            "universal account ID must start with `0u`"
+        );
+
+        let invalid_symbol = format!("0u{}i{}", "0".repeat(10), "0".repeat(41));
+        let symbol_err = invalid_symbol.parse::<UniversalAccountId>().unwrap_err();
+        assert_eq!(
+            symbol_err.to_string(),
+            "invalid universal account ID symbol 'i' at byte index 12"
+        );
+
+        let non_canonical = format!("0u{}1", "0".repeat(51));
+        let nc_err = non_canonical.parse::<UniversalAccountId>().unwrap_err();
+        assert_eq!(
+            nc_err.to_string(),
+            "non-canonical universal account ID encoding: trailing padding bits are set"
+        );
+    }
+
+    #[test]
+    fn test_universal_account_id_trait_impls() {
+        let universal = UniversalAccountId::from_hash([0x5a; UNIVERSAL_HASH_LEN]);
+        let from_array = UniversalAccountId::from([0x5a; UNIVERSAL_HASH_LEN]);
+        assert_eq!(universal, from_array);
+
+        assert_eq!(
+            <UniversalAccountId as AsRef<str>>::as_ref(&universal),
+            universal.as_str()
+        );
+        assert_eq!(
+            <UniversalAccountId as AsRef<AccountIdRef>>::as_ref(&universal).as_str(),
+            universal.as_str()
+        );
+        assert_eq!(
+            <UniversalAccountId as Borrow<AccountIdRef>>::borrow(&universal).as_str(),
+            universal.as_str()
+        );
+        assert_eq!(universal.as_account_id().as_str(), universal.as_str());
+        assert_eq!(universal.len(), UniversalAccountId::LEN);
+        assert_eq!(format!("{universal}"), universal.as_str());
     }
 }

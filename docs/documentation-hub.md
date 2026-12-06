@@ -8,6 +8,9 @@ This hub links all major documentation for building, integrating, operating, and
 - [Quick Start Guide](../QUICKSTART.md): stand up a local network and send the first transactions.
 - [Technical Whitepaper](technical-whitepaper.md): architecture, economics, launch model, and security assumptions.
 - [Architecture Overview](architecture-overview.md): component map and cross-layer data flow.
+- [Wallet Operations Guide](wallet-operations-guide.md): backup, recovery, and secure handling of wallet.json.
+- [Bitcoin Infinity Plan](../bitcoin-infinity.md): fork plan and roadmap.
+- [Upstream Sources](upstream-sources.md): nearcore upstream commit references.
 
 ## Integration and API
 
