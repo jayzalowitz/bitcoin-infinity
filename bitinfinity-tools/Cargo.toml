@@ -14,7 +14,6 @@ ripemd = { workspace = true }
 bs58 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-hex = { workspace = true }
 csv = { workspace = true }
 clap = { workspace = true }
 log = { workspace = true }
@@ -24,6 +23,9 @@ rand = "0.8"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 base64 = "0.22"
 borsh = { version = "1.5", features = ["derive"] }
+
+[dev-dependencies]
+hex = { workspace = true }
 
 [[bin]]
 name = "bitinfinity-tools"
